@@ -31,6 +31,9 @@
   --accent-wash: #e5ebff;
   --on-accent: #ffffff;
   --margin: #d6423a;
+  --danger: #c4362e;
+  --on-danger: #ffffff;
+  --toast-action: #ffd23f;
   --hl: #ffd23f;
   --ok: #1b8657;
   --ok-wash: #e1f4ea;
@@ -68,6 +71,9 @@
     --accent-wash: #1d2647;
     --on-accent: #0a1130;
     --margin: #ff6b62;
+    --danger: #ff7a70;
+    --on-danger: #2a0805;
+    --toast-action: #2646c8;
     --hl: #ffd84d;
     --ok: #4ec58d;
     --ok-wash: #12301f;
@@ -93,6 +99,9 @@
   --accent-wash: #1d2647;
   --on-accent: #0a1130;
   --margin: #ff6b62;
+  --danger: #ff7a70;
+  --on-danger: #2a0805;
+  --toast-action: #2646c8;
   --hl: #ffd84d;
   --ok: #4ec58d;
   --ok-wash: #12301f;
@@ -215,6 +224,7 @@ svg.i.lg { width: 28px; height: 28px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .btn.ghost { background: transparent; border-color: transparent; }
 .btn.danger { color: var(--margin); }
+.btn.danger-fill { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
 .btn.block { width: 100%; }
 .btn[disabled] { opacity: 0.45; pointer-events: none; }
 .btn small { font-weight: 400; opacity: 0.8; }
@@ -280,10 +290,19 @@ svg.i.lg { width: 28px; height: 28px; }
 .hero .install { margin-top: 12px; }
 .filters { padding: 0 var(--gutter-r) 6px var(--gutter-l); }
 .section-h {
-  display: flex; align-items: baseline; justify-content: space-between;
-  padding: 14px var(--gutter-r) 6px var(--gutter-l);
+  display: flex; align-items: center; justify-content: space-between;
+  min-height: 44px;
+  padding: 6px var(--gutter-r) 2px var(--gutter-l);
   font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3);
 }
+.section-h .num { margin-left: 8px; color: var(--ink-2); }
+/* a button that reads like a link (Select) */
+.linkbtn {
+  border: 0; background: none; color: var(--accent);
+  font-size: 14px; font-weight: 600; letter-spacing: 0; text-transform: none;
+  min-height: 40px; padding: 0 10px; margin-right: -10px; border-radius: 10px;
+}
+.linkbtn:hover { background: var(--accent-wash); }
 .doclist { list-style: none; margin: 0; padding: 0 var(--gutter-r) 24px var(--gutter-l); display: grid; gap: 10px; }
 @media (min-width: 760px) { .doclist { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); } }
 .doc {
@@ -295,12 +314,15 @@ svg.i.lg { width: 28px; height: 28px; }
   position: relative;
 }
 .doc .open { position: absolute; inset: 0; border: 0; background: transparent; border-radius: var(--r-m); }
+.doc { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; transition: background 0.15s, box-shadow 0.15s; }
 .doc .thumb {
   width: 66px; aspect-ratio: 3 / 4; flex: none;
   border-radius: 6px; overflow: hidden;
   background: var(--surface-2);
   box-shadow: 0 0 0 1px var(--line);
   position: relative;
+  pointer-events: none; /* taps on the picture reach the card */
+  transition: transform 0.15s ease;
 }
 .doc .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .doc .thumb .count {
@@ -313,6 +335,41 @@ svg.i.lg { width: 28px; height: 28px; }
 .doc .meta { font-size: 12.5px; color: var(--ink-3); }
 .doc .tags { display: flex; gap: 5px; flex-wrap: wrap; }
 .doc .more { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); z-index: 1; }
+
+/* choosing scans: a tick on each picture, chosen cards marked, a bar to delete them */
+.doc .check, .doc .size { display: none; }
+.home.selecting .doc .size { display: inline; }
+.home.selecting .doc .check {
+  display: grid; place-items: center;
+  position: absolute; left: 15px; top: 15px; z-index: 1;
+  width: 24px; height: 24px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.94); color: transparent;
+  box-shadow: 0 0 0 1.5px rgba(21, 32, 58, 0.45), 0 1px 3px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  transition: background 0.15s, box-shadow 0.15s;
+}
+.home.selecting .doc .check svg.i { width: 16px; height: 16px; stroke-width: 2.6; }
+.home.selecting .doc.selected { background: var(--accent-wash); box-shadow: 0 0 0 2px var(--accent); }
+.home.selecting .doc.selected .thumb { transform: scale(0.9); }
+.home.selecting .doc.selected .check { background: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--surface); }
+.home.selecting .doc .more { display: none; }
+.home.selecting .doc .info { padding-right: 4px; }
+.doc.leaving { animation: doc-leave 0.2s ease-in forwards; }
+@keyframes doc-leave { to { opacity: 0; transform: scale(0.96); } }
+.bar.selhead { gap: 4px; }
+.bar.selhead .title { font-size: 18px; padding-left: 4px; }
+.btn.ghost.selall { min-height: 44px; padding: 0 12px; color: var(--accent); font-weight: 600; flex: none; }
+.selbar {
+  flex: none; position: relative; z-index: 3;
+  padding: 10px var(--gutter-r) calc(var(--bottom) + 10px) var(--gutter-l);
+  background: var(--surface);
+  box-shadow: 0 -1px 0 var(--line), 0 -6px 20px rgba(21, 32, 58, 0.07);
+  animation: selbar-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes selbar-in { from { transform: translateY(100%); } }
+.selbar .btn { display: flex; width: 100%; max-width: 520px; margin: 0 auto; min-height: 52px; font-size: 16px; }
+.selbar .btn small { font-size: 13px; opacity: 0.85; }
+.selbar .btn small:empty { display: none; }
 .empty {
   margin: 8px var(--gutter-r) 32px var(--gutter-l);
   padding: 28px 20px;
@@ -508,14 +565,14 @@ textarea.input { height: auto; min-height: 180px; padding: 12px 14px; line-heigh
 /* toast */
 .toast {
   position: fixed; left: 50%; bottom: calc(var(--bottom) + 96px); transform: translateX(-50%);
-  z-index: 90; max-width: calc(100% - 32px);
+  z-index: 90; width: max-content; max-width: calc(100% - 32px);
   background: var(--ink); color: var(--paper);
   padding: 11px 16px; border-radius: 14px; font-size: 14px; font-weight: 500;
   box-shadow: var(--shadow-2);
   display: flex; gap: 12px; align-items: center;
   animation: toast-in 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.toast button { border: 0; background: none; color: var(--hl); font-weight: 600; padding: 4px; }
+.toast button { border: 0; background: none; color: var(--toast-action); font-weight: 600; padding: 8px 10px; margin: -8px -8px -8px 0; border-radius: 10px; min-height: 40px; }
 @keyframes toast-in { from { transform: translate(-50%, 16px); opacity: 0; } }
 
 /* ---------- camera ---------- */
@@ -4205,6 +4262,21 @@ const FolioStore = (() => {
     if (!db) return Array.from(memory[store].values());
     return wrap(db.transaction(store).objectStore(store).getAll());
   }
+  // Remove many records from several stores in one go: all of them, or (if anything fails) none.
+  // m: { docs: [ids], pages: [ids], sources: [ids] }
+  async function delMany(m) {
+    const names = Object.keys(m).filter((n) => m[n] && m[n].length);
+    if (!names.length) return;
+    const db = await open();
+    if (!db) { for (const n of names) for (const id of m[n]) memory[n].delete(id); return; }
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(names, 'readwrite');
+      for (const n of names) { const st = tx.objectStore(n); for (const id of m[n]) st.delete(id); }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Storage refused the change'));
+    });
+  }
   async function kvGet(k, dflt) {
     try {
       const r = await get('kv', k);
@@ -4230,7 +4302,7 @@ const FolioStore = (() => {
   }
   async function isMemoryOnly() { await open(); return !!memory; }
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  return { open, get, put, del, all, kvGet, kvSet, estimate, persist, isMemoryOnly, uid };
+  return { open, get, put, del, delMany, all, kvGet, kvSet, estimate, persist, isMemoryOnly, uid };
 })();
 
 /* ---- ocr.js ---- */
@@ -4429,7 +4501,7 @@ const Folio = {};
   F.DEFAULTS = {
     autoCapture: true, filter: 'auto', darken: false, fingers: true, snap: true, haptics: true, sound: true,
     maxQuality: true, scanQuality: 'hd', flatten: true, pageSize: 'a4', quality: 'hd', searchable: false, theme: 'system', dateInName: true,
-    v: 2,
+    v: 3,
     classes: [], subjects: ['Maths', 'English', 'Global Perspectives'],
     kinds: ['Worksheet', 'Test', 'Homework', 'Notes', 'Past paper', 'Mark scheme', 'Admin'],
     folders: {}, // remembered cloud folders: { 'gdrive:Maths': {...}, 'onedrive:*': {...} }
@@ -4442,7 +4514,11 @@ const Folio = {};
     if (!(s.v >= 2)) {
       // someone who used the first version: tell them once what changed
       if (Object.keys(s).length) F.whatsNew = 'Folio now scans in HD, with exact edge-to-edge cropping';
-      Object.assign(F.settings, { v: 2, scanQuality: 'hd', quality: 'hd', maxQuality: true });
+      Object.assign(F.settings, { v: 3, scanQuality: 'hd', quality: 'hd', maxQuality: true });
+      F.saveSettings();
+    } else if (s.v < 3) {
+      F.whatsNew = 'New: tap Select (or hold a scan) to delete several scans at once';
+      F.settings.v = 3;
       F.saveSettings();
     }
     F.applyTheme();
@@ -4475,14 +4551,18 @@ const Folio = {};
 
   /* ---------------------------------------------------------------- storage model */
   const S = FolioStore;
+  // pages removed for good in this session: a job still working on one must not bring it back
+  const gone = new Set();
   F.db = {
+    // the scans to show (not ones waiting in the bin to be removed)
     async listDocs() {
       const docs = await S.all('docs');
-      return docs.sort((a, b) => b.updatedAt - a.updatedAt);
+      return docs.filter((d) => !d.trashedAt).sort((a, b) => b.updatedAt - a.updatedAt);
     },
     doc: (id) => S.get('docs', id),
     page: (id) => S.get('pages', id),
     source: (id) => S.get('sources', id),
+    isGone: (pageId) => gone.has(pageId),
     async pagesOf(doc) {
       const ps = await Promise.all(doc.pageIds.map((id) => S.get('pages', id)));
       return ps.filter(Boolean);
@@ -4494,9 +4574,81 @@ const Folio = {};
       return doc;
     },
     async savePage(p) {
+      if (gone.has(p.id)) return p;
       await S.put('pages', p);
       F.emit('page', p);
       return p;
+    },
+    // How much space each scan takes on the device (its finished pages and original photos).
+    async sizes() {
+      const [docs, pages, sources] = await Promise.all([S.all('docs'), S.all('pages'), S.all('sources')]);
+      const bytes = (b) => (b && b.size) || 0;
+      const src = new Map(sources.map((s) => [s.id, bytes(s.blob)]));
+      const pg = new Map(pages.map((p) => [p.id, p]));
+      const out = new Map();
+      for (const d of docs) {
+        let n = 0;
+        const seen = new Set();
+        for (const id of d.pageIds) {
+          const p = pg.get(id);
+          if (!p) continue;
+          n += bytes(p.out) + bytes(p.view) + bytes(p.thumb);
+          if (p.srcId && !seen.has(p.srcId)) { seen.add(p.srcId); n += src.get(p.srcId) || 0; }
+        }
+        out.set(d.id, n);
+      }
+      return out;
+    },
+    // Deleted scans wait in a hidden bin for a few seconds, so the delete can be undone.
+    async trashDocs(ids) {
+      const now = Date.now();
+      for (const id of ids) {
+        const d = await S.get('docs', id);
+        if (d && !d.trashedAt) { d.trashedAt = now; await S.put('docs', d); }
+      }
+      F.emit('docs');
+    },
+    async restoreDocs(ids) {
+      for (const id of ids) {
+        const d = await S.get('docs', id);
+        if (d && d.trashedAt) { delete d.trashedAt; await S.put('docs', d); }
+      }
+      F.emit('docs');
+    },
+    // Remove scans in the bin for good, with their pages and the photos no other page uses.
+    // onlyIds: just these scans (default: everything in the bin).
+    async purgeTrash(onlyIds) {
+      const docs = await S.all('docs');
+      const bin = docs.filter((d) => d.trashedAt && (!onlyIds || onlyIds.includes(d.id)));
+      if (!bin.length) return 0;
+      const binIds = new Set(bin.map((d) => d.id));
+      const kept = new Set();
+      for (const d of docs) if (!binIds.has(d.id)) for (const id of d.pageIds) kept.add(id);
+      const pageIds = new Set();
+      for (const d of bin) for (const id of d.pageIds) if (!kept.has(id)) pageIds.add(id);
+      const used = new Set(), maybe = new Set();
+      for (const p of await S.all('pages')) {
+        if (!p.srcId) continue;
+        if (pageIds.has(p.id)) maybe.add(p.srcId); else used.add(p.srcId);
+      }
+      for (const id of pageIds) gone.add(id);
+      await S.delMany({ docs: [...binIds], pages: [...pageIds], sources: [...maybe].filter((s) => !used.has(s)) });
+      for (const id of pageIds) F.dropUrl('t:' + id);
+      F.emit('docs');
+      return bin.length;
+    },
+    // Tidy up after an interruption (the app closed mid-way): pages no scan lists and photos no page
+    // uses. Anything made in the last ten minutes is left alone, in case it is still being made.
+    async sweep() {
+      const [docs, pages, sources] = await Promise.all([S.all('docs'), S.all('pages'), S.all('sources')]);
+      const listed = new Set();
+      for (const d of docs) for (const id of d.pageIds) listed.add(id);
+      const old = Date.now() - 10 * 60 * 1000;
+      const strayPages = new Set(pages.filter((p) => !listed.has(p.id) && (p.createdAt || 0) < old).map((p) => p.id));
+      const used = new Set(pages.filter((p) => p.srcId && !strayPages.has(p.id)).map((p) => p.srcId));
+      const straySources = sources.filter((s) => !used.has(s.id) && (s.createdAt || 0) < old).map((s) => s.id);
+      if (strayPages.size || straySources.length) await S.delMany({ pages: [...strayPages], sources: straySources });
+      return { pages: strayPages.size, sources: straySources.length };
     },
     async newDoc(extra) {
       const now = Date.now();
@@ -4509,7 +4661,9 @@ const Folio = {};
     async deletePageRecord(id) {
       const p = await S.get('pages', id);
       if (!p) return;
+      gone.add(id);
       await S.del('pages', id);
+      F.dropUrl('t:' + id);
       if (p.srcId) {
         const all = await S.all('pages');
         if (!all.some((q) => q.srcId === p.srcId)) await S.del('sources', p.srcId);
@@ -4520,17 +4674,46 @@ const Folio = {};
       await this.deletePageRecord(id);
       await this.saveDoc(doc);
     },
+    // remove one scan for good, straight away
     async deleteDoc(doc) {
-      for (const id of doc.pageIds) await this.deletePageRecord(id);
-      await S.del('docs', doc.id);
-      F.emit('docs');
+      const d = await S.get('docs', doc.id);
+      if (d) { d.trashedAt = d.trashedAt || Date.now(); await S.put('docs', d); }
+      await this.purgeTrash([doc.id]);
     },
     async clearAll() {
-      for (const d of await S.all('docs')) await S.del('docs', d.id);
-      for (const p of await S.all('pages')) await S.del('pages', p.id);
-      for (const s of await S.all('sources')) await S.del('sources', s.id);
+      const [docs, pages, sources] = await Promise.all([S.all('docs'), S.all('pages'), S.all('sources')]);
+      for (const p of pages) { gone.add(p.id); F.dropUrl('t:' + p.id); }
+      await S.delMany({ docs: docs.map((d) => d.id), pages: pages.map((p) => p.id), sources: sources.map((s) => s.id) });
       F.emit('docs');
     },
+  };
+
+  // Delete scans, with a few seconds to change your mind: they disappear at once and are removed for
+  // good when the offer to undo runs out (or, if Folio is closed first, the next time it starts).
+  let purgeTimer = 0;
+  F.UNDO_MS = 8000;
+  F.deleteScans = async (docs, o) => {
+    o = o || {};
+    const ids = docs.map((d) => d.id);
+    if (!ids.length) return;
+    await F.db.trashDocs(ids);
+    const n = ids.length;
+    let undone = false;
+    clearTimeout(purgeTimer);
+    F.toast(o.message || (n === 1 ? 'Scan deleted' : `${n} scans deleted`), {
+      label: 'Undo',
+      fn: async () => {
+        if (undone) return;
+        undone = true;
+        clearTimeout(purgeTimer);
+        await F.db.restoreDocs(ids);
+        F.haptic(10);
+        F.toast(n === 1 ? 'Scan restored' : `${n} scans restored`);
+        // anything else in the bin has had its chance
+        purgeTimer = setTimeout(() => F.db.purgeTrash().catch((e) => console.error(e)), 600);
+      },
+    }, F.UNDO_MS);
+    purgeTimer = setTimeout(() => { if (!undone) F.db.purgeTrash().catch((e) => console.error(e)); }, F.UNDO_MS + 400);
   };
 
   /* ---------------------------------------------------------------- object URLs */
@@ -4632,9 +4815,11 @@ const Folio = {};
       try {
         const ing = await FolioProcessor.ingest(blob, 0, opts.rotate || 0);
         const srcId = S.uid();
-        await S.put('sources', { id: srcId, blob: ing.src, w: ing.w, h: ing.h });
+        await S.put('sources', { id: srcId, blob: ing.src, w: ing.w, h: ing.h, createdAt: Date.now() });
         // find the page(s) and make them in one go (the photo is decoded once)
         const cap = await FolioProcessor.capture(ing.src, { book, hint: opts.hint, pages: pages.map((p) => F.pageParams(p)) });
+        // deleted while it was being made: keep nothing
+        if (pages.every((p) => F.db.isGone(p.id))) { await S.del('sources', srcId); return pages; }
         for (let i = 0; i < pages.length; i++) {
           const p = pages[i];
           p.srcId = srcId;
@@ -4658,7 +4843,45 @@ const Folio = {};
   const useHistory = !F.ENV.artifact;
   const overlays = []; // sheets and screens, newest last: {type:'screen'|'sheet', close}
   F.screens = [];
-  let ignorePop = 0;
+  // The phone's back button: every screen, sheet or mode it should close owns one history entry.
+  // A step back is asynchronous, so steps are taken one at a time (a new entry made while a step is
+  // still under way would be lost), and closing one sheet to open the next just reuses the entry.
+  const hist = {
+    ops: [], busy: false, quiet: false, timer: 0, kicked: false,
+    push() { if (useHistory) { this.ops.push('push'); this.kick(); } },
+    back(quiet) { if (useHistory) { this.ops.push(quiet ? 'quiet' : 'back'); this.kick(); } },
+    kick() {
+      if (this.kicked) return;
+      this.kicked = true;
+      Promise.resolve().then(() => { this.kicked = false; this.run(); });
+    },
+    run() {
+      while (!this.busy && this.ops.length) {
+        const op = this.ops.shift();
+        if (op === 'push') { try { history.pushState({ folio: 1 }, ''); } catch (e) { /* ignore */ } continue; }
+        if (op === 'quiet' && this.ops[0] === 'push') {
+          this.ops.shift();
+          try { history.replaceState({ folio: 1 }, ''); } catch (e) { /* ignore */ }
+          continue;
+        }
+        this.busy = true;
+        this.quiet = op === 'quiet';
+        clearTimeout(this.timer);
+        // if the step never reports back, carry on regardless
+        this.timer = setTimeout(() => { if (this.busy) { this.busy = false; this.run(); } }, 1500);
+        try { history.back(); } catch (e) { this.busy = false; }
+      }
+    },
+    // a step back happened: was it one of ours that should change nothing?
+    popped() {
+      if (!this.busy) return false;
+      this.busy = false;
+      clearTimeout(this.timer);
+      const quiet = this.quiet;
+      this.kick();
+      return quiet;
+    },
+  };
   F.nav = {
     push(screen, opts) {
       const el = screen.mount();
@@ -4668,7 +4891,7 @@ const Folio = {};
       const prev = F.screens[F.screens.length - 1];
       F.screens.push({ el, screen });
       overlays.push({ type: 'screen' });
-      if (useHistory && prev) try { history.pushState({ folio: overlays.length }, ''); } catch (e) { /* ignore */ }
+      if (prev) hist.push();
       if (prev) {
         prev.screen.hidden && prev.screen.hidden();
         setTimeout(() => { if (F.screens.includes(prev) && F.screens[F.screens.length - 1] !== prev) prev.el.hidden = true; }, 300);
@@ -4678,8 +4901,28 @@ const Folio = {};
     },
     // ask to go back (Android back button and the app's own back buttons both land in _pop)
     back() {
-      if (useHistory && overlays.length > 1) { history.back(); return; }
+      if (useHistory && overlays.length > 1) { hist.back(false); return; }
       F.nav._closeTop();
+    },
+    // A mode inside a screen that the back button should end first (selecting scans, say).
+    // onBack runs when back is pressed; close() ends the mode from the app's own controls.
+    layer(onBack) {
+      let done = false;
+      const entry = {
+        type: 'sheet',
+        close: () => { if (done) return; done = true; drop(); onBack && onBack(); },
+      };
+      const drop = () => { const i = overlays.indexOf(entry); if (i >= 0) overlays.splice(i, 1); };
+      overlays.push(entry);
+      hist.push();
+      return {
+        close() {
+          if (done) return;
+          done = true;
+          drop();
+          hist.back(true);
+        },
+      };
     },
     _closeTop() {
       const o = overlays[overlays.length - 1];
@@ -4707,7 +4950,7 @@ const Folio = {};
     top: () => F.screens[F.screens.length - 1],
   };
   window.addEventListener('popstate', () => {
-    if (ignorePop > 0) { ignorePop--; return; }
+    if (hist.popped()) return;
     F.nav._closeTop();
   });
 
@@ -4728,7 +4971,7 @@ const Folio = {};
       closed = true;
       const i = overlays.indexOf(entry);
       if (i >= 0) overlays.splice(i, 1);
-      if (!fromHistory && useHistory) { ignorePop++; try { history.back(); } catch (e) { ignorePop--; } }
+      if (!fromHistory) hist.back(true);
       sh.classList.add('closing');
       scrim.style.transition = 'opacity .2s'; scrim.style.opacity = '0';
       setTimeout(() => { sh.remove(); scrim.remove(); }, 200);
@@ -4757,7 +5000,7 @@ const Folio = {};
     if (content) body.append(...[].concat(content));
     document.body.append(scrim, sh);
     overlays.push(entry);
-    if (useHistory) try { history.pushState({ folio: overlays.length }, ''); } catch (e) { /* ignore */ }
+    hist.push();
     const focusable = sh.querySelector('[autofocus]');
     if (focusable) setTimeout(() => focusable.focus(), 300);
     return api;
@@ -4773,7 +5016,7 @@ const Folio = {};
         o.text ? h('p', { style: { margin: '0', color: 'var(--ink-2)' } }, o.text) : null,
         h('div', { class: 'row' },
           h('button', { class: 'btn', style: { flex: '1' }, onclick: () => { answered = true; resolve(false); s.close(); } }, o.cancel || 'Cancel'),
-          h('button', { class: 'btn primary' + (o.danger ? ' danger-fill' : ''), style: { flex: '1', background: o.danger ? 'var(--margin)' : '', borderColor: o.danger ? 'var(--margin)' : '' }, onclick: () => { answered = true; resolve(true); s.close(); } }, o.ok || 'OK')),
+          h('button', { class: 'btn primary' + (o.danger ? ' danger-fill' : ''), style: { flex: '1' }, onclick: () => { answered = true; resolve(true); s.close(); } }, o.ok || 'OK')),
       ],
     });
   });
@@ -4783,11 +5026,12 @@ const Folio = {};
   F.toast = (msg, action, ms) => {
     if (toastEl) toastEl.remove();
     clearTimeout(toastTimer);
-    toastEl = h('div', { class: 'toast', role: 'status' }, h('span', null, msg),
-      action ? h('button', { onclick: () => { action.fn(); toastEl && toastEl.remove(); } }, action.label) : null);
-    document.body.appendChild(toastEl);
-    const el = toastEl;
-    toastTimer = setTimeout(() => { el.remove(); if (toastEl === el) toastEl = null; }, ms || 3200);
+    const done = () => { el.remove(); if (toastEl === el) { toastEl = null; clearTimeout(toastTimer); } };
+    const el = h('div', { class: 'toast', role: 'status' }, h('span', null, msg),
+      action ? h('button', { onclick: () => { done(); action.fn(); } }, action.label) : null);
+    toastEl = el;
+    document.body.appendChild(el);
+    toastTimer = setTimeout(done, ms || 3200);
   };
 
   /* ---------------------------------------------------------------- feedback */
@@ -5017,8 +5261,13 @@ const Folio = {};
   };
 
   F.HomeScreen = function HomeScreen() {
-    let root, listEl, chipsEl, searchRow, searchInput, footEl, installEl;
+    let root, scroller, bar, hero, listEl, chipsEl, searchRow, searchInput, footEl, installEl, countEl;
     let filter = 'all', query = '', searching = false, renderTimer = 0;
+    let shown = []; // the scans on show (after the filter and search)
+    // choosing several scans (to delete them in one go)
+    let selecting = false, layer = null, sizes = null, swallowClick = false;
+    let selHead, selTitle, selAllBtn, selectBtn, sectionH, actionBar, delBtn, delLabel, delSize;
+    const selected = new Set();
     const offs = [];
 
     function mount() {
@@ -5029,26 +5278,40 @@ const Folio = {};
       listEl = h('ul', { class: 'doclist', 'aria-label': 'Your scans' });
       footEl = h('div', { class: 'foot' });
       installEl = h('div', { class: 'install' });
-      root = h('section', { class: 'home', 'aria-label': 'Folio library' },
-        h('div', { class: 'bar' },
-          h('div', { class: 'wordmark' }, 'Folio', h('small', null, 'scanner')),
-          h('button', { class: 'ibtn', 'aria-label': 'Search', onclick: toggleSearch }, F.icon('search')),
-          h('button', { class: 'ibtn', 'aria-label': 'Settings', onclick: () => F.openSettings() }, F.icon('settings'))),
-        h('div', { class: 'scroll' },
-          searchRow,
-          h('div', { class: 'hero' },
-            h('h2', null, 'Scan a page'),
-            h('p', null, 'Hold it flat with your thumbs. Folio straightens it, lifts the shadows and removes your fingers.'),
-            h('div', { class: 'actions' },
-              h('button', { class: 'btn primary', onclick: () => F.startScan({ mode: 'page' }) }, F.icon('camera'), 'Scan pages'),
-              h('button', { class: 'btn', onclick: () => F.startScan({ mode: 'book' }) }, F.icon('book'), 'Book', h('small', null, '2 pages')),
-              h('button', { class: 'btn', onclick: () => F.askImport() }, F.icon('images'), 'Import')),
-            installEl),
-          chipsEl,
-          h('div', { class: 'section-h' }, h('span', null, 'Your scans'), h('span', { class: 'num', id: 'doc-count' })),
-          listEl,
-          footEl));
+      countEl = h('span', { class: 'num', id: 'doc-count' });
+      selectBtn = h('button', { class: 'linkbtn', hidden: true, onclick: () => enterSelect(null) }, 'Select');
+      sectionH = h('div', { class: 'section-h' }, h('span', null, 'Your scans', countEl), selectBtn);
+      hero = h('div', { class: 'hero' },
+        h('h2', null, 'Scan a page'),
+        h('p', null, 'Hold it flat with your thumbs. Folio straightens it, lifts the shadows and removes your fingers.'),
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn primary', onclick: () => F.startScan({ mode: 'page' }) }, F.icon('camera'), 'Scan pages'),
+          h('button', { class: 'btn', onclick: () => F.startScan({ mode: 'book' }) }, F.icon('book'), 'Book', h('small', null, '2 pages')),
+          h('button', { class: 'btn', onclick: () => F.askImport() }, F.icon('images'), 'Import')),
+        installEl);
+      bar = h('div', { class: 'bar' },
+        h('div', { class: 'wordmark' }, 'Folio', h('small', null, 'scanner')),
+        h('button', { class: 'ibtn', 'aria-label': 'Search', onclick: toggleSearch }, F.icon('search')),
+        h('button', { class: 'ibtn', 'aria-label': 'Settings', onclick: () => F.openSettings() }, F.icon('settings')));
+      // while choosing: what is chosen, choose all, stop
+      selTitle = h('h1', { class: 'title num', 'aria-live': 'polite' });
+      selAllBtn = h('button', { class: 'btn ghost selall', onclick: toggleAll }, 'Select all');
+      selHead = h('div', { class: 'bar selhead', hidden: true },
+        h('button', { class: 'ibtn', 'aria-label': 'Stop selecting', onclick: () => exitSelect() }, F.icon('close')),
+        selTitle, selAllBtn);
+      delLabel = h('span', null, 'Delete');
+      delSize = h('small', { class: 'num' });
+      delBtn = h('button', { class: 'btn danger-fill', disabled: true, onclick: deleteSelected }, F.icon('trash'), delLabel, delSize);
+      actionBar = h('div', { class: 'selbar', hidden: true }, delBtn);
+      scroller = h('div', { class: 'scroll' }, searchRow, hero, chipsEl, sectionH, listEl, footEl);
+      root = h('section', { class: 'home', 'aria-label': 'Folio library' }, bar, selHead, scroller, actionBar);
       offs.push(F.on('docs', soon), F.on('doc', soon), F.on('page', soon), F.on('settings', () => { renderChips(); soon(); }), F.on('install', renderInstall));
+      const onKey = (e) => {
+        // Escape ends choosing (a sheet on top handles its own keys)
+        if (selecting && e.key === 'Escape' && !document.querySelector('.sheet')) { e.preventDefault(); F.nav.back(); }
+      };
+      document.addEventListener('keydown', onKey);
+      offs.push(() => document.removeEventListener('keydown', onKey));
       renderInstall();
       renderChips();
       render();
@@ -5083,13 +5346,18 @@ const Folio = {};
     }
     async function render() {
       const docs = await F.db.listDocs();
-      const shown = docs.filter((d) => {
+      shown = docs.filter((d) => {
         if (filter !== 'all' && d.cls !== filter && d.subject !== filter) return false;
         if (query && !(d.name || '').toLowerCase().includes(query) && !(d.searchText || '').includes(query)) return false;
         return true;
       });
-      const count = root.querySelector('#doc-count');
-      if (count) count.textContent = docs.length ? String(shown.length) : '';
+      // only scans on show stay chosen: nothing hidden is ever deleted
+      if (selecting) {
+        const on = new Set(shown.map((d) => d.id));
+        for (const id of [...selected]) if (!on.has(id)) selected.delete(id);
+      }
+      countEl.textContent = docs.length ? String(shown.length) : '';
+      selectBtn.hidden = selecting || !shown.length;
       listEl.textContent = '';
       if (!docs.length) {
         listEl.append(h('li', { class: 'empty' },
@@ -5104,21 +5372,40 @@ const Folio = {};
       }
       for (const d of shown) listEl.append(card(d));
       renderFoot(docs.length);
+      if (selecting) {
+        if (!docs.length) { exitSelect(); return; }
+        updateSelection();
+        loadSizes();
+      } else {
+        sizes = null;
+      }
     }
     function card(d) {
       const thumb = h('div', { class: 'thumb' });
-      const li = h('li', { class: 'doc' },
-        h('button', { class: 'open', 'aria-label': 'Open ' + d.name, onclick: () => F.nav.push(F.DocScreen(d.id)) }),
+      const size = h('span', { class: 'size' });
+      const btn = h('button', { class: 'open' });
+      const n = d.pageIds.length;
+      const li = h('li', { class: 'doc', 'data-id': d.id },
+        btn,
         thumb,
+        h('span', { class: 'check', 'aria-hidden': 'true' }, F.icon('check', 'sm')),
         h('div', { class: 'info' },
           h('div', { class: 'name' }, d.name || 'Scan'),
-          h('div', { class: 'meta num' }, `${d.pageIds.length} page${d.pageIds.length === 1 ? '' : 's'} · ${F.fmtDate(d.updatedAt)}`),
+          h('div', { class: 'meta num' }, `${n} page${n === 1 ? '' : 's'}`, size, ` · ${F.fmtDate(d.updatedAt)}`),
           h('div', { class: 'tags' },
             d.cls ? h('span', { class: 'tag accent' }, d.cls) : null,
             d.subject ? h('span', { class: 'tag' }, d.subject) : null,
             d.searchable ? h('span', { class: 'tag ok' }, 'Searchable') : null,
             d.exportedAt ? h('span', { class: 'tag' }, F.icon('check', 'sm'), 'Shared') : null)),
         h('button', { class: 'ibtn more', 'aria-label': 'More for ' + d.name, onclick: (e) => { e.stopPropagation(); docMenu(d); } }, F.icon('more')));
+      li._doc = d; li._btn = btn; li._size = size;
+      btn.addEventListener('click', () => {
+        if (swallowClick) { swallowClick = false; return; }
+        if (selecting) toggle(d.id);
+        else F.nav.push(F.DocScreen(d.id));
+      });
+      holdToSelect(btn, d);
+      paint(li);
       const first = d.pageIds[0];
       if (first) {
         F.db.page(first).then((p) => {
@@ -5130,6 +5417,137 @@ const Folio = {};
       }
       return li;
     }
+    const cards = () => [...listEl.querySelectorAll('li.doc')];
+    const cardOf = (id) => cards().find((li) => li._doc.id === id) || null;
+    // show a card as chosen or not (and, while choosing, as a tick box to screen readers)
+    function paint(li) {
+      const d = li._doc, on = selecting && selected.has(d.id), b = li._btn;
+      li.classList.toggle('selected', on);
+      if (selecting) {
+        b.setAttribute('role', 'checkbox');
+        b.setAttribute('aria-checked', String(on));
+        b.setAttribute('aria-label', d.name || 'Scan');
+      } else {
+        b.removeAttribute('role');
+        b.removeAttribute('aria-checked');
+        b.setAttribute('aria-label', 'Open ' + (d.name || 'Scan'));
+      }
+      li._size.textContent = selecting && sizes && sizes.has(d.id) ? ' · ' + F.fmtBytes(sizes.get(d.id)) : '';
+    }
+    // Hold a scan (or right-click it) to start choosing, with that scan chosen.
+    function holdToSelect(btn, d) {
+      let timer = 0, sx = 0, sy = 0, type = '';
+      const cancel = () => { clearTimeout(timer); timer = 0; };
+      // a click follows the release after a hold (but not after a right-click)
+      const fire = (held) => { cancel(); swallowClick = held || type === 'touch' || type === 'pen'; enterSelect(d.id); };
+      btn.addEventListener('pointerdown', (e) => {
+        swallowClick = false;
+        type = e.pointerType;
+        cancel();
+        if (selecting || (e.pointerType === 'mouse' && e.button !== 0)) return;
+        sx = e.clientX; sy = e.clientY;
+        timer = setTimeout(() => fire(true), 480);
+      });
+      btn.addEventListener('pointermove', (e) => { if (timer && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) cancel(); });
+      for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, cancel);
+      btn.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        if (selecting) { if (type === 'mouse') toggle(d.id); return; }
+        fire(false);
+      });
+    }
+    function loadSizes() {
+      F.db.sizes().then((m) => {
+        sizes = m;
+        if (!selecting) return;
+        cards().forEach(paint);
+        updateSelection();
+      }).catch(() => {});
+    }
+    function enterSelect(firstId) {
+      if (selecting) return;
+      // keep what is under your finger where it is while the page around it changes
+      const anchor = (firstId && cardOf(firstId)) || sectionH;
+      const before = anchor.getBoundingClientRect().top;
+      selecting = true;
+      selected.clear();
+      if (firstId) { selected.add(firstId); F.haptic(15); }
+      layer = F.nav.layer(() => exitSelect(true));
+      root.classList.add('selecting');
+      bar.hidden = true; hero.hidden = true; selectBtn.hidden = true;
+      selHead.hidden = false; actionBar.hidden = false;
+      scroller.scrollTop += anchor.getBoundingClientRect().top - before;
+      cards().forEach(paint);
+      updateSelection();
+      loadSizes();
+      if (!firstId) {
+        const b = listEl.querySelector('li.doc .open');
+        if (b) b.focus({ preventScroll: true });
+      }
+    }
+    function exitSelect(fromBack) {
+      if (!selecting) return;
+      const top = scroller.getBoundingClientRect().top;
+      const anchor = cards().find((li) => li.getBoundingClientRect().bottom > top) || sectionH;
+      const before = anchor.getBoundingClientRect().top;
+      const focusInBars = selHead.contains(document.activeElement) || actionBar.contains(document.activeElement);
+      selecting = false;
+      if (layer && !fromBack) layer.close();
+      layer = null;
+      selected.clear();
+      root.classList.remove('selecting');
+      selHead.hidden = true; actionBar.hidden = true;
+      bar.hidden = false; hero.hidden = false; selectBtn.hidden = !shown.length;
+      scroller.scrollTop += anchor.getBoundingClientRect().top - before;
+      cards().forEach(paint);
+      if (focusInBars) (selectBtn.hidden ? hero.querySelector('.btn.primary') : selectBtn).focus({ preventScroll: true });
+    }
+    function toggle(id) {
+      if (selected.has(id)) selected.delete(id); else selected.add(id);
+      const li = cardOf(id);
+      if (li) paint(li);
+      F.haptic(8);
+      updateSelection();
+    }
+    function toggleAll() {
+      const all = shown.length > 0 && shown.every((d) => selected.has(d.id));
+      if (all) selected.clear(); else for (const d of shown) selected.add(d.id);
+      cards().forEach(paint);
+      updateSelection();
+    }
+    const pages = (k) => `${k} page${k === 1 ? '' : 's'}`;
+    function chosenBytes(docs) {
+      if (!sizes) return 0;
+      let n = 0;
+      for (const d of docs) n += sizes.get(d.id) || 0;
+      return n;
+    }
+    function updateSelection() {
+      const n = selected.size;
+      selTitle.textContent = n ? `${n} selected` : 'Select scans';
+      const all = shown.length > 0 && shown.every((d) => selected.has(d.id));
+      selAllBtn.textContent = all ? 'Select none' : 'Select all';
+      selAllBtn.hidden = !shown.length;
+      delBtn.disabled = !n;
+      delLabel.textContent = n > 1 ? `Delete ${n} scans` : n === 1 ? 'Delete 1 scan' : 'Delete';
+      const bytes = chosenBytes(shown.filter((d) => selected.has(d.id)));
+      delSize.textContent = n && bytes ? F.fmtBytes(bytes) : '';
+    }
+    async function deleteSelected() {
+      const docs = shown.filter((d) => selected.has(d.id));
+      if (!docs.length) return;
+      const n = docs.length, bytes = chosenBytes(docs);
+      const total = docs.reduce((a, d) => a + d.pageIds.length, 0);
+      const frees = bytes ? ` This frees about ${F.fmtBytes(bytes)}.` : '';
+      const ok = await F.confirm(n === 1
+        ? { title: 'Delete this scan?', text: `“${docs[0].name}” and its ${pages(total)} will be removed from this device.${frees} PDFs you have already shared or saved are not affected.`, ok: 'Delete', danger: true }
+        : { title: `Delete ${n} scans?`, text: `${n} scans with ${pages(total)} in all will be removed from this device.${frees} PDFs you have already shared or saved are not affected.`, ok: `Delete ${n} scans`, danger: true });
+      if (!ok || !selecting) return;
+      for (const li of cards()) if (selected.has(li._doc.id)) li.classList.add('leaving');
+      await F.sleep(200);
+      exitSelect();
+      await F.deleteScans(docs);
+    }
     function docMenu(d) {
       const s = F.sheet({
         title: d.name,
@@ -5137,11 +5555,11 @@ const Folio = {};
           h('button', { onclick: () => { s.close(); F.nav.push(F.DocScreen(d.id)); } }, F.icon('page'), 'Open'),
           h('button', { onclick: () => { s.close(); F.openExport(d.id); } }, F.icon('share'), 'Share or save PDF'),
           h('button', { onclick: () => { s.close(); F.openFiling(d.id); } }, F.icon('tag'), 'Rename and file'),
+          h('button', { onclick: () => { s.close(); enterSelect(d.id); } }, F.icon('check'), h('span', null, 'Select', h('small', null, 'Choose several scans to delete at once'))),
           h('button', { class: 'danger', onclick: async () => {
             s.close();
-            if (await F.confirm({ title: 'Delete this scan?', text: `“${d.name}” and its ${d.pageIds.length} page${d.pageIds.length === 1 ? '' : 's'} will be removed from this device.`, ok: 'Delete', danger: true })) {
-              await F.db.deleteDoc(d);
-              F.toast('Scan deleted');
+            if (await F.confirm({ title: 'Delete this scan?', text: `“${d.name}” and its ${pages(d.pageIds.length)} will be removed from this device.`, ok: 'Delete', danger: true })) {
+              await F.deleteScans([d]);
             }
           } }, F.icon('trash'), 'Delete')),
       });
@@ -5754,15 +6172,17 @@ const Folio = {};
       F.reprocess(p);
     }
     async function delPage(p) {
+      // the only page: that is the whole scan (which can then be undone like any deleted scan)
+      if (doc.pageIds.length === 1) {
+        const ok = await F.confirm({ title: 'Delete this scan?', text: 'This is its only page, so the whole scan will be removed from this device.', ok: 'Delete', danger: true });
+        if (!ok) return;
+        F.nav.back();
+        await F.deleteScans([doc]);
+        return;
+      }
       const ok = await F.confirm({ title: 'Delete this page?', text: 'The page and its photo will be removed.', ok: 'Delete', danger: true });
       if (!ok) return;
       await F.db.removePage(doc, p.id);
-      if (!doc.pageIds.length) {
-        await F.db.deleteDoc(doc);
-        F.nav.back();
-        F.toast('Scan deleted');
-        return;
-      }
       cur = Math.min(cur, doc.pageIds.length - 1);
     }
     function addMenu() {
@@ -5784,9 +6204,8 @@ const Folio = {};
           h('button', { class: 'danger', onclick: async () => {
             s.close();
             if (await F.confirm({ title: 'Delete this scan?', text: `All ${pages.length} page${pages.length === 1 ? '' : 's'} will be removed from this device.`, ok: 'Delete', danger: true })) {
-              await F.db.deleteDoc(doc);
               F.nav.back();
-              F.toast('Scan deleted');
+              await F.deleteScans([doc]);
             }
           } }, F.icon('trash'), 'Delete scan')),
       });
@@ -7427,6 +7846,13 @@ const Folio = {};
     else if (action === 'book') F.startScan({ mode: 'book' });
     else if (action === 'import') F.askImport();
   }
+
+  // scans deleted just before Folio was closed (their time to undo has passed), and anything an
+  // interruption left behind
+  try {
+    await F.db.purgeTrash();
+    await F.db.sweep();
+  } catch (e) { console.error(e); }
 
   // finish pages that were interrupted last time
   try {

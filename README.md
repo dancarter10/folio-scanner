@@ -13,6 +13,7 @@ A phone scanner that runs in the browser and installs like an app. It turns phot
 - Text recognition on the phone (searchable PDFs, copy text)
 - Mark-up: pen, highlighter, text, signature, white-out and black-out boxes
 - Class and subject filing for file names
+- Select several scans to delete them in one go (with Undo)
 - Share PDFs to OneDrive, Google Drive, WhatsApp or email
 
 Photos are processed on the device and stay there until you share them.
