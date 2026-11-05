@@ -225,6 +225,8 @@ svg.i.lg { width: 28px; height: 28px; }
 .btn.ghost { background: transparent; border-color: transparent; }
 .btn.danger { color: var(--margin); }
 .btn.danger-fill { background: var(--danger); border-color: var(--danger); color: var(--on-danger); }
+.btn.danger-line { color: var(--margin); border-color: color-mix(in srgb, var(--margin) 45%, var(--line)); background: var(--surface); }
+.btn.done { background: var(--ok-wash); border-color: var(--ok-wash); color: var(--ok); }
 .btn.block { width: 100%; }
 .btn[disabled] { opacity: 0.45; pointer-events: none; }
 .btn small { font-weight: 400; opacity: 0.8; }
@@ -367,9 +369,30 @@ svg.i.lg { width: 28px; height: 28px; }
   animation: selbar-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 @keyframes selbar-in { from { transform: translateY(100%); } }
-.selbar .btn { display: flex; width: 100%; max-width: 520px; margin: 0 auto; min-height: 52px; font-size: 16px; }
-.selbar .btn small { font-size: 13px; opacity: 0.85; }
-.selbar .btn small:empty { display: none; }
+.selbar .acts { display: flex; gap: 10px; max-width: 560px; margin: 0 auto; }
+.selbar .btn { min-height: 52px; font-size: 16px; padding: 0 16px; }
+.selbar .btn.primary { flex: 1 1 auto; min-width: 0; }
+.selbar .btn.danger-line { flex: 0 0 auto; }
+.bar.selhead .title small { display: inline; font-size: 13px; font-weight: 500; color: var(--ink-3); margin-left: 6px; }
+@media (max-width: 400px) {
+  /* narrow phones: the count stays whole (the space it takes shows when deleting) */
+  .bar.selhead .title { font-size: 17px; }
+  .bar.selhead .title small { display: none; }
+  .btn.ghost.selall { padding: 0 8px; }
+}
+
+/* sharing several scans: what goes, and what was made */
+.batch-list, .file-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; border-radius: var(--r-s); overflow: hidden; background: var(--line); }
+.batch-list li, .file-list li {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  padding: 9px 12px; background: var(--surface); font-size: 13.5px;
+}
+.batch-list .nm, .file-list .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.batch-list .num, .file-list .num, .file-list .st { flex: none; color: var(--ink-3); font-size: 12.5px; }
+.batch-list li.more { color: var(--ink-3); justify-content: flex-start; }
+.file-list { max-height: 228px; overflow-y: auto; }
+.file-list li.ok .st { color: var(--ok); font-weight: 600; }
+.file-list li.bad .st { color: var(--margin); font-weight: 600; }
 .empty {
   margin: 8px var(--gutter-r) 32px var(--gutter-l);
   padding: 28px 20px;
@@ -4501,7 +4524,7 @@ const Folio = {};
   F.DEFAULTS = {
     autoCapture: true, filter: 'auto', darken: false, fingers: true, snap: true, haptics: true, sound: true,
     maxQuality: true, scanQuality: 'hd', flatten: true, pageSize: 'a4', quality: 'hd', searchable: false, theme: 'system', dateInName: true,
-    v: 3,
+    v: 4,
     classes: [], subjects: ['Maths', 'English', 'Global Perspectives'],
     kinds: ['Worksheet', 'Test', 'Homework', 'Notes', 'Past paper', 'Mark scheme', 'Admin'],
     folders: {}, // remembered cloud folders: { 'gdrive:Maths': {...}, 'onedrive:*': {...} }
@@ -4514,11 +4537,13 @@ const Folio = {};
     if (!(s.v >= 2)) {
       // someone who used the first version: tell them once what changed
       if (Object.keys(s).length) F.whatsNew = 'Folio now scans in HD, with exact edge-to-edge cropping';
-      Object.assign(F.settings, { v: 3, scanQuality: 'hd', quality: 'hd', maxQuality: true });
+      Object.assign(F.settings, { v: 4, scanQuality: 'hd', quality: 'hd', maxQuality: true });
       F.saveSettings();
-    } else if (s.v < 3) {
-      F.whatsNew = 'New: tap Select (or hold a scan) to delete several scans at once';
-      F.settings.v = 3;
+    } else if (s.v < 4) {
+      F.whatsNew = s.v < 3
+        ? 'New: tap Select (or hold a scan) to share or delete several scans at once'
+        : 'New: select several scans and share them all in one go, to OneDrive or anywhere';
+      F.settings.v = 4;
       F.saveSettings();
     }
     F.applyTheme();
@@ -5266,7 +5291,7 @@ const Folio = {};
     let shown = []; // the scans on show (after the filter and search)
     // choosing several scans (to delete them in one go)
     let selecting = false, layer = null, sizes = null, swallowClick = false;
-    let selHead, selTitle, selAllBtn, selectBtn, sectionH, actionBar, delBtn, delLabel, delSize;
+    let selHead, selTitle, selSize, selAllBtn, selectBtn, sectionH, actionBar, shareBtn, shareLabel, delBtn;
     const selected = new Set();
     const offs = [];
 
@@ -5294,15 +5319,17 @@ const Folio = {};
         h('button', { class: 'ibtn', 'aria-label': 'Search', onclick: toggleSearch }, F.icon('search')),
         h('button', { class: 'ibtn', 'aria-label': 'Settings', onclick: () => F.openSettings() }, F.icon('settings')));
       // while choosing: what is chosen, choose all, stop
-      selTitle = h('h1', { class: 'title num', 'aria-live': 'polite' });
+      selTitle = h('span');
+      selSize = h('small', { class: 'num' });
+      const titleEl = h('h1', { class: 'title num', 'aria-live': 'polite' }, selTitle, selSize);
       selAllBtn = h('button', { class: 'btn ghost selall', onclick: toggleAll }, 'Select all');
       selHead = h('div', { class: 'bar selhead', hidden: true },
         h('button', { class: 'ibtn', 'aria-label': 'Stop selecting', onclick: () => exitSelect() }, F.icon('close')),
-        selTitle, selAllBtn);
-      delLabel = h('span', null, 'Delete');
-      delSize = h('small', { class: 'num' });
-      delBtn = h('button', { class: 'btn danger-fill', disabled: true, onclick: deleteSelected }, F.icon('trash'), delLabel, delSize);
-      actionBar = h('div', { class: 'selbar', hidden: true }, delBtn);
+        titleEl, selAllBtn);
+      shareLabel = h('span', null, 'Share');
+      shareBtn = h('button', { class: 'btn primary', disabled: true, onclick: shareSelected }, F.icon('share'), shareLabel);
+      delBtn = h('button', { class: 'btn danger-line', disabled: true, onclick: deleteSelected }, F.icon('trash'), 'Delete');
+      actionBar = h('div', { class: 'selbar', hidden: true }, h('div', { class: 'acts' }, shareBtn, delBtn));
       scroller = h('div', { class: 'scroll' }, searchRow, hero, chipsEl, sectionH, listEl, footEl);
       root = h('section', { class: 'home', 'aria-label': 'Folio library' }, bar, selHead, scroller, actionBar);
       offs.push(F.on('docs', soon), F.on('doc', soon), F.on('page', soon), F.on('settings', () => { renderChips(); soon(); }), F.on('install', renderInstall));
@@ -5525,13 +5552,20 @@ const Folio = {};
     function updateSelection() {
       const n = selected.size;
       selTitle.textContent = n ? `${n} selected` : 'Select scans';
+      const bytes = chosenBytes(shown.filter((d) => selected.has(d.id)));
+      selSize.textContent = n && bytes ? '· ' + F.fmtBytes(bytes) : '';
       const all = shown.length > 0 && shown.every((d) => selected.has(d.id));
       selAllBtn.textContent = all ? 'Select none' : 'Select all';
       selAllBtn.hidden = !shown.length;
+      shareBtn.disabled = !n;
       delBtn.disabled = !n;
-      delLabel.textContent = n > 1 ? `Delete ${n} scans` : n === 1 ? 'Delete 1 scan' : 'Delete';
-      const bytes = chosenBytes(shown.filter((d) => selected.has(d.id)));
-      delSize.textContent = n && bytes ? F.fmtBytes(bytes) : '';
+      shareLabel.textContent = n > 1 ? `Share ${n} scans` : n === 1 ? 'Share 1 scan' : 'Share';
+      delBtn.setAttribute('aria-label', n ? `Delete ${n} scan${n === 1 ? '' : 's'}` : 'Delete');
+    }
+    // share or save the chosen scans in one go (choosing stays on, so they can be deleted after)
+    function shareSelected() {
+      const ids = shown.filter((d) => selected.has(d.id)).map((d) => d.id);
+      if (ids.length) F.openBatchExport(ids);
     }
     async function deleteSelected() {
       const docs = shown.filter((d) => selected.has(d.id));
@@ -5555,7 +5589,7 @@ const Folio = {};
           h('button', { onclick: () => { s.close(); F.nav.push(F.DocScreen(d.id)); } }, F.icon('page'), 'Open'),
           h('button', { onclick: () => { s.close(); F.openExport(d.id); } }, F.icon('share'), 'Share or save PDF'),
           h('button', { onclick: () => { s.close(); F.openFiling(d.id); } }, F.icon('tag'), 'Rename and file'),
-          h('button', { onclick: () => { s.close(); enterSelect(d.id); } }, F.icon('check'), h('span', null, 'Select', h('small', null, 'Choose several scans to delete at once'))),
+          h('button', { onclick: () => { s.close(); enterSelect(d.id); } }, F.icon('check'), h('span', null, 'Select', h('small', null, 'Choose several scans to share or delete at once'))),
           h('button', { class: 'danger', onclick: async () => {
             s.close();
             if (await F.confirm({ title: 'Delete this scan?', text: `“${d.name}” and its ${pages(d.pageIds.length)} will be removed from this device.`, ok: 'Delete', danger: true })) {
@@ -7314,30 +7348,60 @@ const Folio = {};
     return t;
   })();
   const crc32 = (b) => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  // the date and time as a zip file stores them
+  const dosTime = (d) => ({
+    date: ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(),
+    time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
+  });
+  // headers for one stored (uncompressed) entry: PDFs and JPEGs are compressed already
+  const zipEntry = (name, crc, size, offset, when) => {
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, when.time, true); lh.setUint16(12, when.date, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, size, true); lh.setUint32(22, size, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+    ch.setUint16(10, 0, true); ch.setUint16(12, when.time, true); ch.setUint16(14, when.date, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, size, true); ch.setUint32(24, size, true); ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    return { local: new Uint8Array(lh.buffer), central: new Uint8Array(ch.buffer) };
+  };
+  const zipEnd = (count, cdSize, cdOffset) => {
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, count, true); end.setUint16(10, count, true);
+    end.setUint32(12, cdSize, true); end.setUint32(16, cdOffset, true);
+    return new Uint8Array(end.buffer);
+  };
   F.zip = (files) => {
-    const enc = new TextEncoder();
+    const enc = new TextEncoder(), when = dosTime(new Date());
     const parts = [], central = [];
     let offset = 0;
     for (const f of files) {
-      const name = enc.encode(f.name), data = f.bytes, crc = crc32(data);
-      const lh = new DataView(new ArrayBuffer(30));
-      lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
-      lh.setUint16(10, 0, true); lh.setUint16(12, 0x21, true); lh.setUint32(14, crc, true);
-      lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
-      parts.push(new Uint8Array(lh.buffer), name, data);
-      const ch = new DataView(new ArrayBuffer(46));
-      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
-      ch.setUint16(10, 0, true); ch.setUint16(12, 0, true); ch.setUint16(14, 0x21, true); ch.setUint32(16, crc, true);
-      ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, name.length, true);
-      ch.setUint32(42, offset, true);
-      central.push(new Uint8Array(ch.buffer), name);
+      const name = enc.encode(f.name), data = f.bytes;
+      const e = zipEntry(name, crc32(data), data.length, offset, when);
+      parts.push(e.local, name, data);
+      central.push(e.central, name);
       offset += 30 + name.length + data.length;
     }
     const cdSize = central.reduce((a, b) => a + b.length, 0);
-    const end = new DataView(new ArrayBuffer(22));
-    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
-    end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
-    return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: 'application/zip' });
+    return new Blob([...parts, ...central, zipEnd(files.length, cdSize, offset)], { type: 'application/zip' });
+  };
+  // A zip of finished files, reading one file at a time (each file goes in as it is, never copied)
+  F.zipFiles = async (files, onProgress) => {
+    const enc = new TextEncoder(), when = dosTime(new Date());
+    const parts = [], central = [];
+    let offset = 0;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i], name = enc.encode(f.name);
+      const crc = crc32(new Uint8Array(await f.arrayBuffer()));
+      const e = zipEntry(name, crc, f.size, offset, when);
+      parts.push(e.local, name, f);
+      central.push(e.central, name);
+      offset += 30 + name.length + f.size;
+      onProgress && onProgress((i + 1) / files.length);
+    }
+    const cdSize = central.reduce((a, b) => a + b.length, 0);
+    return new Blob([...parts, ...central, zipEnd(files.length, cdSize, offset)], { type: 'application/zip' });
   };
 
   /* ================================================================ building files */
@@ -7364,16 +7428,22 @@ const Folio = {};
   };
   const hasMarks = (p) => !!(p.ann && p.ann.length);
   const colourMarks = (p) => (p.ann || []).some((a) => a.t === 'hl' || (a.t === 'pen' && a.c !== '#141a2b') || (a.t === 'text' && a.c !== '#141a2b'));
+  // o.shouldStop(): checked between pages (a long job can be stopped; it then throws F.STOP)
+  F.STOP = new Error('stopped');
   F.makePDF = async (doc, pages, o, progress) => {
     const Q = qualOf(o.quality);
     const out = [];
     for (let i = 0; i < pages.length; i++) {
+      if (o.shouldStop && o.shouldStop()) throw F.STOP;
       const p = pages[i];
       progress && progress(i / pages.length, `Preparing page ${i + 1} of ${pages.length}`);
       if (o.searchable && !p.ocr) {
         try {
           await F.ocrPage(doc, p, (v, stage) => progress && progress((i + v * 0.8) / pages.length, `Reading text on page ${i + 1} of ${pages.length}`));
-        } catch (e) { o.searchable = false; F.toast('Text recognition is not available here, so the PDF is not searchable'); }
+        } catch (e) {
+          if (o.shouldStop && o.shouldStop()) throw F.STOP;
+          o.searchable = false; F.toast('Text recognition is not available here, so the PDF is not searchable');
+        }
       }
       const bw = p.filter === 'bw' && FolioPDF.canBilevel && !colourMarks(p);
       let image, iw, ih;
@@ -7404,6 +7474,7 @@ const Folio = {};
     const files = [];
     const base = F.fileName(doc, 'x').replace(/\.x$/, '');
     for (let i = 0; i < pages.length; i++) {
+      if (o.shouldStop && o.shouldStop()) throw F.STOP;
       progress && progress(i / pages.length, `Preparing page ${i + 1} of ${pages.length}`);
       const p = pages[i];
       let b;
@@ -7632,7 +7703,7 @@ const Folio = {};
       }
       btns.append(h('button', { class: 'btn' + (F.ENV.artifact ? ' primary' : ''), style: { flex: '1 1 140px' }, onclick: async () => {
         try {
-          const blob = file || (files.length === 1 ? files[0] : F.zip(await Promise.all(files.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })))));
+          const blob = file || (files.length === 1 ? files[0] : await F.zipFiles(files));
           const name = file ? file.name : files.length === 1 ? files[0].name : F.fileName(doc, 'zip');
           const r = await F.saveFile(blob, name);
           if (r && r.status) { markShared(); F.toast(F.ENV.artifact ? 'Saved' : 'Saved to your Downloads'); }
@@ -7683,6 +7754,328 @@ const Folio = {};
       }
     }
     void sheet;
+  };
+
+  /* ================================================================ several scans at once */
+  // A phone shares at most 10 files at a time (and about 50 MB): bigger batches go in turns.
+  const SHARE_MAX_FILES = 10, SHARE_MAX_BYTES = 48 * 1048576;
+  F.shareGroups = (items, sizeOf) => {
+    const groups = [];
+    let cur = [], bytes = 0;
+    for (const it of items) {
+      const n = sizeOf ? sizeOf(it) : it.size;
+      if (cur.length && (cur.length >= SHARE_MAX_FILES || bytes + n > SHARE_MAX_BYTES)) { groups.push(cur); cur = []; bytes = 0; }
+      cur.push(it); bytes += n;
+    }
+    if (cur.length) groups.push(cur);
+    return groups;
+  };
+  // the same name twice in one batch would clash in a folder: number the repeats
+  const uniqueNames = (items) => {
+    const used = new Set();
+    for (const it of items) {
+      let name = it.file.name;
+      if (used.has(name.toLowerCase())) {
+        const m = /^(.*?)(\.[a-z0-9]+)?$/i.exec(name);
+        for (let k = 2; used.has(name.toLowerCase()); k++) name = `${m[1]} (${k})${m[2] || ''}`;
+        it.file = new File([it.file], name, { type: it.file.type });
+      }
+      used.add(name.toLowerCase());
+    }
+    return items;
+  };
+  // the class or subject every one of these scans shares ('' when they differ)
+  const commonOf = (docs, key) => (docs.every((d) => d[key] && d[key] === docs[0][key]) ? docs[0][key] : '');
+  // a name for one file made from several scans
+  const groupDoc = (docs, what) => {
+    const doc = { cls: commonOf(docs, 'cls'), subject: commonOf(docs, 'subject'), title: what || `${docs.length} scans`, createdAt: Date.now() };
+    doc.name = F.autoName(doc);
+    return doc;
+  };
+  const pagesText = (n) => `${n} page${n === 1 ? '' : 's'}`;
+
+  // Share or save several scans in one go: a PDF for each (or one PDF of them all), or every page as
+  // an image; then one share to OneDrive, Drive, WhatsApp... (in turns of up to 10 files), a zip, or
+  // (in the Claude view) an upload of each file to a chosen folder.
+  F.openBatchExport = async (docIds) => {
+    const docs = (await Promise.all(docIds.map((id) => F.db.doc(id)))).filter((d) => d && !d.trashedAt);
+    if (!docs.length) return;
+    if (docs.length === 1) { F.openExport(docs[0].id); return; }
+    const st = F.settings;
+    const o = { fmt: 'pdf', combine: 'each', pageSize: st.pageSize || 'a4', quality: QUAL[st.quality] ? (st.quality === 'high' ? 'hd' : st.quality) : 'hd', searchable: !!st.searchable };
+    const pagesOf = new Map();
+    const reload = async () => { for (const d of docs) pagesOf.set(d.id, await F.db.pagesOf(d)); };
+    await reload();
+    const allPages = () => docs.flatMap((d) => pagesOf.get(d.id) || []);
+    const pending = () => allPages().filter((p) => p.status === 'processing').length;
+    let built = null, job = null;
+    const est = h('span', { class: 'num' });
+    const resultBox = h('div', { class: 'group' });
+    const makeBtn = h('button', { class: 'btn primary block', onclick: make });
+    const waitNote = h('div', { class: 'note-box', hidden: true });
+    const seg = (items, key, onChange) => {
+      const el = h('div', { class: 'seg', role: 'group' });
+      const draw = () => {
+        el.textContent = '';
+        for (const [v, label, sub] of items) el.append(h('button', { 'aria-pressed': String(o[key] === v), onclick: () => { o[key] = v; draw(); onChange && onChange(); invalidate(); } }, label, sub ? h('small', null, sub) : null));
+      };
+      draw();
+      return el;
+    };
+    const fmtSeg = seg([['pdf', 'PDF'], ['jpg', 'Images (JPG)']], 'fmt', () => { pdfOnly.forEach((e) => { e.hidden = o.fmt !== 'pdf'; }); refresh(); });
+    const combineSeg = seg([['each', 'A PDF for each scan'], ['one', 'All in one PDF']], 'combine', () => refresh());
+    const sizeSeg = seg([['a4', 'A4'], ['letter', 'Letter'], ['fit', 'Fit to scan']], 'pageSize', () => { st.pageSize = o.pageSize; F.saveSettings(); });
+    const qualSeg = seg([['hd', 'HD', 'full detail'], ['standard', 'Standard'], ['small', 'Small', 'email']], 'quality', () => { st.quality = o.quality; F.saveSettings(); refresh(); });
+    const searchToggle = h('input', { type: 'checkbox', class: 'toggle', checked: o.searchable, 'aria-label': 'Searchable text' });
+    searchToggle.addEventListener('change', () => { o.searchable = searchToggle.checked; st.searchable = o.searchable; F.saveSettings(); invalidate(); });
+    const pdfOnly = [
+      h('div', { class: 'group' }, h('span', { class: 'lbl' }, 'Files'), combineSeg),
+      h('div', { class: 'group' }, h('span', { class: 'lbl' }, 'Page size'), sizeSeg),
+      h('label', { class: 'switch' }, h('span', { class: 'txt' }, h('b', null, 'Searchable text'), h('span', null, 'Reads the words on every page (this takes longer for many pages)')), searchToggle),
+    ];
+    const fileCount = () => (o.fmt === 'pdf' ? (o.combine === 'one' ? 1 : docs.length) : allPages().length);
+    function refresh() {
+      const sizes = o.fmt === 'pdf' && o.combine === 'each' ? docs.map((d) => F.estimateSize(pagesOf.get(d.id) || [], o.quality)) : [F.estimateSize(allPages(), o.quality)];
+      est.textContent = '≈ ' + F.fmtBytes(sizes.reduce((a, b) => a + b, 0));
+      const n = fileCount();
+      makeBtn.textContent = '';
+      makeBtn.append(F.icon(o.fmt === 'pdf' ? 'pdf' : 'images', 'sm'), o.fmt === 'pdf' ? `Create ${n} PDF${n === 1 ? '' : 's'}` : `Create ${n} image${n === 1 ? '' : 's'}`);
+    }
+    function invalidate() { built = null; resultBox.textContent = ''; makeBtn.hidden = false; }
+    const pageTotal = docs.reduce((a, d) => a + d.pageIds.length, 0);
+    const SHOW = 4;
+    const summary = h('div', { class: 'group' },
+      h('span', { class: 'lbl' }, `${docs.length} scans · ${pagesText(pageTotal)}`),
+      h('ul', { class: 'batch-list' },
+        docs.slice(0, SHOW).map((d) => h('li', null, h('span', { class: 'nm' }, d.name || 'Scan'), h('span', { class: 'num' }, pagesText(d.pageIds.length)))),
+        docs.length > SHOW ? h('li', { class: 'more' }, `and ${docs.length - SHOW} more`) : null));
+    let offWait = null;
+    F.sheet({
+      title: `Share or save ${docs.length} scans`,
+      onClose: () => { if (job) job.cancelled = true; offWait && offWait(); },
+      body: () => [
+        summary,
+        h('div', { class: 'group' }, h('span', { class: 'lbl' }, 'Format'), fmtSeg),
+        ...pdfOnly,
+        h('div', { class: 'group' }, h('span', { class: 'lbl', style: { display: 'flex', justifyContent: 'space-between' } }, 'Quality', est), qualSeg),
+        waitNote,
+        makeBtn,
+        resultBox,
+      ],
+    });
+    refresh();
+    // pages still being cleaned up
+    const ids = new Set(docs.map((d) => d.id));
+    if (pending()) {
+      makeBtn.disabled = true;
+      waitNote.hidden = false;
+      waitNote.textContent = `Finishing ${pagesText(pending())}…`;
+      offWait = F.on('page', async (p) => {
+        if (!ids.has(p.docId)) return;
+        await reload();
+        const n = pending();
+        if (n) { waitNote.textContent = `Finishing ${pagesText(n)}…`; return; }
+        waitNote.hidden = true; makeBtn.disabled = false; refresh();
+        offWait(); offWait = null;
+      });
+    }
+
+    async function make() {
+      await reload();
+      const work = docs.map((d) => ({ doc: d, pages: (pagesOf.get(d.id) || []).filter((p) => p.status === 'ready') })).filter((x) => x.pages.length);
+      if (!work.length) { F.toast('No finished pages to share yet'); return; }
+      const total = work.reduce((a, x) => a + x.pages.length, 0);
+      job = { cancelled: false };
+      const me = job;
+      makeBtn.hidden = true;
+      resultBox.textContent = '';
+      const bar = h('i'), label = h('div', { style: { fontSize: '13.5px', color: 'var(--ink-2)' } }, 'Starting…');
+      const stop = h('button', { class: 'btn ghost', style: { minHeight: '40px', alignSelf: 'flex-start' }, onclick: () => { me.cancelled = true; } }, 'Stop');
+      resultBox.append(label, h('div', { class: 'progress' }, bar), stop);
+      const STOP = F.STOP;
+      // progress reports can come from the text reader's worker: they only draw, never throw
+      const prog = (v, t) => {
+        if (me.cancelled) return;
+        bar.style.width = Math.round(F.clamp(v, 0, 1) * 100) + '%';
+        if (t) label.textContent = t + '…';
+      };
+      const items = [];
+      // shared by every scan: if text recognition is not available, it is skipped for all of them
+      const opts = Object.assign({}, o, { shouldStop: () => me.cancelled });
+      try {
+        if (o.fmt === 'pdf' && o.combine === 'one') {
+          // text is read with each page's own scan (so each scan becomes searchable too)
+          if (opts.searchable) {
+            let k = 0;
+            outer: for (const x of work) {
+              for (const p of x.pages) {
+                k++;
+                if (me.cancelled) throw STOP;
+                if (p.ocr) continue;
+                const at = k;
+                prog((at - 1) / total * 0.8, `Reading text on page ${at} of ${total}`);
+                try {
+                  await F.ocrPage(x.doc, p, (v) => prog((at - 1 + v) / total * 0.8, `Reading text on page ${at} of ${total}`));
+                } catch (e) {
+                  if (me.cancelled) throw STOP;
+                  opts.searchable = false;
+                  F.toast('Text recognition is not available here, so the PDF is not searchable');
+                  break outer;
+                }
+              }
+            }
+          }
+          const doc = groupDoc(work.map((x) => x.doc));
+          const base = opts.searchable ? 0.8 : 0;
+          const file = await F.makePDF(doc, work.flatMap((x) => x.pages), opts, (v, t) => prog(base + v * (1 - base), t));
+          items.push({ file, docs: work.map((x) => x.doc) });
+        } else {
+          let done = 0;
+          const bases = new Set();
+          for (let i = 0; i < work.length; i++) {
+            const { doc, pages } = work[i];
+            const base = done;
+            const p = (v, t) => prog((base + v * pages.length) / total, `Scan ${i + 1} of ${work.length} · ${t || ''}`.replace(/ · $/, ''));
+            if (me.cancelled) throw STOP;
+            if (o.fmt === 'pdf') items.push({ file: await F.makePDF(doc, pages, opts, p), docs: [doc] });
+            else {
+              // two scans with the same name: number the second scan (its pages keep their numbers)
+              const files = await F.makeImages(doc, pages, opts, p);
+              const base = F.fileName(doc, 'x').replace(/\.x$/, '');
+              let k = 1, name = base;
+              while (bases.has(name.toLowerCase())) name = `${base} (${++k})`;
+              bases.add(name.toLowerCase());
+              for (const f of files) items.push({ file: name === base ? f : new File([f], name + f.name.slice(base.length), { type: f.type }), docs: [doc] });
+            }
+            done += pages.length;
+          }
+        }
+        if (me.cancelled) throw STOP;
+      } catch (e) {
+        if (job !== me) return;
+        job = null;
+        resultBox.textContent = '';
+        if (e !== STOP) resultBox.append(h('div', { class: 'note-box' }, 'Could not create the files: ' + (e.message || e)));
+        makeBtn.hidden = false;
+        return;
+      }
+      job = null;
+      built = uniqueNames(items);
+      showResult();
+      requestAnimationFrame(() => resultBox.scrollIntoView({ behavior: 'smooth', block: 'end' }));
+    }
+    async function markShared(items) {
+      const now = Date.now();
+      const seen = new Set();
+      for (const it of items) for (const d of it.docs) {
+        if (seen.has(d.id)) continue;
+        seen.add(d.id);
+        d.exportedAt = now;
+        await F.db.saveDoc(d, false);
+      }
+    }
+    function showResult() {
+      resultBox.textContent = '';
+      const files = built.map((r) => r.file);
+      const bytes = files.reduce((a, f) => a + f.size, 0);
+      const what = o.fmt === 'pdf' ? `${files.length} PDF${files.length === 1 ? '' : 's'}` : `${files.length} images`;
+      resultBox.append(
+        h('div', { class: 'okmsg' }, F.icon('check'), h('span', null, what, ' ', h('span', { class: 'num', style: { color: 'var(--ink-3)', fontWeight: '400' } }, '· ' + F.fmtBytes(bytes)))),
+        h('ul', { class: 'file-list' }, files.map((f) => h('li', null, h('span', { class: 'nm' }, f.name), h('span', { class: 'num' }, F.fmtBytes(f.size))))));
+      const btns = h('div', { class: 'row wrap' });
+      resultBox.append(btns);
+      const note = (t) => resultBox.append(h('div', { style: { fontSize: '12.5px', color: 'var(--ink-3)' } }, t));
+      if (!F.ENV.artifact && F.canShareFiles([files[0]])) {
+        const groups = F.shareGroups(built, (r) => r.file.size);
+        let first = 1;
+        for (const g of groups) {
+          const a = first, b = first + g.length - 1;
+          first = b + 1;
+          const label = groups.length === 1 ? (g.length === 1 ? 'Share…' : `Share all ${g.length}…`) : (a === b ? `Share ${a}…` : `Share ${a}–${b}…`);
+          const btn = h('button', { class: 'btn primary', style: { flex: '1 1 140px' }, onclick: async () => {
+            const list = g.map((r) => r.file);
+            if (!F.canShareFiles(list)) { F.toast(list.length > 1 ? 'These files are too big to share together. Choose Standard quality.' : 'This file is too big to share. Choose Standard quality.'); return; }
+            try {
+              await navigator.share({ files: list, title: list.length === 1 ? list[0].name : `${list.length} scans` });
+              await markShared(g);
+              btn.classList.add('done');
+              btn.textContent = '';
+              btn.append(F.icon('check', 'sm'), groups.length === 1 ? 'Shared' : `Shared ${a === b ? a : a + '–' + b}`);
+            } catch (e) { if (e && e.name !== 'AbortError') F.toast('Sharing did not work. Try Save to phone.'); }
+          } }, F.icon('share', 'sm'), label);
+          btns.append(btn);
+        }
+        if (groups.length > 1) note(`A phone can share up to 10 files at a time, so they are in ${groups.length} goes. In the share menu, pick OneDrive (or Drive) each time.`);
+        else note('In the share menu, pick OneDrive or Drive to upload them all at once, or WhatsApp or Gmail to send them.');
+      }
+      const zipName = () => F.fileName(groupDoc(docs, o.fmt === 'pdf' ? `${docs.length} scans` : `${files.length} pages`), 'zip');
+      btns.append(h('button', { class: 'btn' + (F.ENV.artifact ? ' primary' : ''), style: { flex: '1 1 140px' }, onclick: async (e) => {
+        const b = e.currentTarget;
+        b.disabled = true;
+        try {
+          const blob = files.length === 1 ? files[0] : await F.zipFiles(files);
+          const r = await F.saveFile(blob, files.length === 1 ? files[0].name : zipName());
+          if (r && r.status) { await markShared(built); F.toast(F.ENV.artifact ? 'Saved' : 'Saved to your Downloads'); }
+        } catch (err) {
+          if (!(err && err.code === 'declined')) F.toast(err && err.code === 'unavailable' ? 'Saving files is not available in this view' : 'Could not save the files');
+        } finally { b.disabled = false; }
+      } }, F.icon('download', 'sm'), F.ENV.artifact ? (files.length > 1 ? 'Save as one zip' : 'Save file') : (files.length > 1 ? 'Save to phone (zip)' : 'Save to phone')));
+      if (F.ENV.artifact) {
+        const cloudBtns = [];
+        for (const key of ['gdrive', 'onedrive']) {
+          const b = h('button', { class: 'btn', style: { flex: '1 1 140px' }, onclick: () => uploadAll(key, cloudBtns) }, F.icon('cloud', 'sm'), SERVICES[key].label);
+          cloudBtns.push(b);
+          btns.append(b);
+        }
+        note('Uploads use the Google Drive and Microsoft 365 connections in your Claude account. OneDrive files can be up to 1 MB each from here; choose Small quality for longer scans.');
+      }
+    }
+    async function uploadAll(key, cloudBtns) {
+      const svc = SERVICES[key];
+      const subject = commonOf(docs, 'subject');
+      const memKey = `${key}:${subject || '*'}`;
+      let folder = st.folders[memKey];
+      if (!folder) {
+        folder = await F.cloud.pickFolder(key, { subject });
+        if (!folder) return;
+        st.folders[memKey] = folder; F.saveSettings();
+      }
+      cloudBtns.forEach((b) => { b.disabled = true; });
+      const head = h('div', { style: { fontSize: '13.5px', fontWeight: '500' } }, `Uploading to ${svc.label} › ${folder.name}…`);
+      const rows = built.map((r) => {
+        const state = h('span', { class: 'st' }, 'Waiting');
+        return { r, state, row: h('li', null, h('span', { class: 'nm' }, r.file.name), state) };
+      });
+      const box = h('div', { class: 'group' }, head, h('ul', { class: 'file-list' }, rows.map((x) => x.row)));
+      resultBox.append(box);
+      box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      let ok = 0, tooBig = 0, stopAll = null;
+      for (const x of rows) {
+        if (stopAll) { x.state.textContent = 'Not sent'; continue; }
+        if (x.r.file.size > svc.limit) { x.state.textContent = 'Too big'; x.row.classList.add('bad'); tooBig++; continue; }
+        x.state.textContent = 'Uploading…';
+        try {
+          await F.cloud.upload(key, x.r.file, folder);
+          x.state.textContent = 'Saved'; x.row.classList.add('ok'); ok++;
+          await markShared([x.r]);
+        } catch (e) {
+          x.row.classList.add('bad');
+          if (e && e.code === 'too_big_inline') { x.state.textContent = 'Too big'; tooBig++; continue; }
+          x.state.textContent = 'Not saved';
+          // the connection itself is the problem: no point trying the rest
+          if (e && e.code && e.code !== 'tool_error' && e.code !== 'upstream_error' && e.code !== 'server_unavailable') stopAll = e;
+          else if (!stopAll) box.append(h('div', { style: { fontSize: '12.5px', color: 'var(--ink-3)' } }, F.cloud.explain(e, svc.label)));
+        }
+      }
+      head.textContent = ok === rows.length ? `All ${ok} saved to ${svc.label} › ${folder.name}` : `${ok} of ${rows.length} saved to ${svc.label} › ${folder.name}`;
+      if (stopAll) box.append(h('div', { class: 'note-box' }, F.cloud.explain(stopAll, svc.label)));
+      if (tooBig) box.append(h('div', { class: 'note-box' }, `${tooBig} file${tooBig === 1 ? ' is' : 's are'} too big to upload from here (${svc.label} takes up to ${F.fmtBytes(svc.limit)} each). Choose Small quality and create them again, or use Save as one zip.`));
+      box.append(h('button', { class: 'btn ghost', style: { minHeight: '36px', alignSelf: 'flex-start' }, onclick: async () => {
+        const f = await F.cloud.pickFolder(key, { subject });
+        if (f) { st.folders[memKey] = f; F.saveSettings(); F.toast(`Next uploads go to ${f.name}`); }
+      } }, 'Change folder'));
+      cloudBtns.forEach((b) => { b.disabled = false; });
+    }
   };
 
   /* ================================================================ settings */
