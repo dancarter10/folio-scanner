@@ -605,7 +605,8 @@ textarea.input { height: auto; min-height: 180px; padding: 12px 14px; line-heigh
 .camera svg.overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .camera .quad { fill: color-mix(in srgb, var(--hl) 16%, transparent); stroke: var(--hl); stroke-width: 3; stroke-linejoin: round; transition: opacity 0.2s; }
 .camera .quad.searching { fill: none; stroke: rgba(255, 255, 255, 0.7); stroke-dasharray: 10 8; }
-.camera .corner { fill: var(--hl); }
+.camera .corner { fill: var(--hl); transition: opacity 0.2s; }
+.camera .quad.gone, .camera .corner.gone { opacity: 0; }
 .camera .guide { stroke: rgba(255, 255, 255, 0.55); stroke-width: 1.5; stroke-dasharray: 6 6; }
 .camera .flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
 .camera .flash.go { animation: flash 0.35s ease-out; }
@@ -3405,6 +3406,32 @@ function FolioOutline(E) {
   }
 
   /* ------------------------------------------------------------------ flattening map */
+  // Camera position relative to the plane through the page corners, from the corner homography
+  // (unit square -> photo) and a focal length: plane coordinates x in 0..aspect, y in 0..1 (page height
+  // = 1), z = height of the camera above the plane. null if the homography is degenerate.
+  function planePose(Hm, aspect, f, W, H) {
+    if (!Hm || !(aspect > 0) || !(f > 0)) return null;
+    const cx = W / 2, cy = H / 2;
+    const col = (j) => { const c = [Hm[j], Hm[3 + j], Hm[6 + j]]; return [(c[0] - cx * c[2]) / f, (c[1] - cy * c[2]) / f, c[2]]; };
+    const k1 = col(0).map((v) => v / aspect), k2 = col(1), k3 = col(2);
+    const n1 = Math.hypot(k1[0], k1[1], k1[2]), n2 = Math.hypot(k2[0], k2[1], k2[2]);
+    if (!(n1 > 0 && n2 > 0)) return null;
+    let sg = 2 / (n1 + n2);
+    if (k3[2] * sg < 0) sg = -sg; // the page is in front of the camera
+    const a = k1.map((v) => (v * sg) / (n1 * Math.abs(sg))), b = k2.map((v) => (v * sg) / (n2 * Math.abs(sg)));
+    const t = k3.map((v) => v * sg);
+    // make the two in-plane axes exactly perpendicular, symmetrically
+    const p = [a[0] + b[0], a[1] + b[1], a[2] + b[2]], q = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const np = Math.hypot(p[0], p[1], p[2]), nq = Math.hypot(q[0], q[1], q[2]);
+    if (!(np > 1e-9 && nq > 1e-9)) return null;
+    const r1 = [0, 1, 2].map((i) => (p[i] / np + q[i] / nq) / Math.SQRT2), r2 = [0, 1, 2].map((i) => (p[i] / np - q[i] / nq) / Math.SQRT2);
+    const r3 = [r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]];
+    const dot = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    const xc = -dot(r1, t), yc = -dot(r2, t), zc = Math.abs(dot(r3, t));
+    if (!isFinite(xc) || !isFinite(yc) || !(zc > 0.05)) return null;
+    return { xc, yc, zc };
+  }
+
   // Output (s, t) in 0..1 -> photo pixel. Rectify through the corners, bend with the sides,
   // stretch where the page curls.
   function mapper(ol, W, H, opts) {
@@ -3447,19 +3474,26 @@ function FolioOutline(E) {
     // arc-length correction across the page (u) from how tall the page looks at each column, and
     // down the page (v) from how wide it looks at each row
     const curvedTB = !!(S[0] || S[2]), curvedLR = !!(S[1] || S[3]);
-    const f = opts.f || 0.78 * Math.max(W, H);
+    const f = opts.f || (typeof process !== "undefined" && process.env && process.env.FOLIO_F ? +process.env.FOLIO_F : 0.78) * Math.max(W, H);
     const lenPx = (p, q) => Math.hypot(q[0] - p[0], q[1] - p[1]);
     const hPx = (lenPx(C[0], C[3]) + lenPx(C[1], C[2])) / 2, wPx = (lenPx(C[0], C[1]) + lenPx(C[3], C[2])) / 2;
     const aspect = E.estimateAspect(C, W, H); // chord width / height
-    const reparam = (devA, devB2, D, scaleAlong) => {
+    // where the camera is relative to the plane through the corners (page height = 1)
+    const pose = opts.persp === false ? null : planePose(Hm, aspect, f, W, H);
+    // Arc length across the page. A strip of the page that stands up towards the camera looks bigger
+    // (its height in the rectified square, hgt, is its magnification) and sits further out from the
+    // point below the camera than it really is: undo both, then measure along the real curve.
+    const reparam = (devA, devB2, D, scaleAlong, nadir) => {
       // devA/devB2: deviations of the two opposite sides; height(x) = 1 + devB2 - devA
-      const n = G, z = new Float64Array(n), cum = new Float64Array(n);
+      const n = G, z = new Float64Array(n), xs = new Float64Array(n), cum = new Float64Array(n);
       for (let g = 0; g < n; g++) {
         const hgt = Math.max(0.5, 1 + devB2[g] - devA[g]);
         z[g] = D * (1 - 1 / hgt);
+        const u = g / (n - 1);
+        xs[g] = scaleAlong * (nadir == null ? u : nadir + (u - nadir) / hgt);
       }
       for (let g = 1; g < n; g++) {
-        const dx = scaleAlong / (n - 1), dz = z[g] - z[g - 1];
+        const dx = xs[g] - xs[g - 1], dz = z[g] - z[g - 1];
         cum[g] = cum[g - 1] + Math.sqrt(dx * dx + dz * dz);
       }
       const total = cum[n - 1];
@@ -3478,13 +3512,22 @@ function FolioOutline(E) {
     };
     let phiU = null, phiV = null, stretchU = 1, stretchV = 1;
     if (opts.flatten !== false) {
-      if (curvedTB) { const r = reparam(devT, devB, f / Math.max(1, hPx), aspect); phiU = r.phi; stretchU = r.stretch; }
-      if (curvedLR) { const r = reparam(devL, devR, f / Math.max(1, wPx), 1 / aspect); phiV = r.phi; stretchV = r.stretch; }
+      if (curvedTB) {
+        const r = pose ? reparam(devT, devB, pose.zc, aspect, pose.xc / aspect) : reparam(devT, devB, f / Math.max(1, hPx), aspect);
+        phiU = r.phi; stretchU = r.stretch;
+      }
+      if (curvedLR) {
+        const r = pose ? reparam(devL, devR, pose.zc / aspect, 1 / aspect, pose.yc) : reparam(devL, devR, f / Math.max(1, wPx), 1 / aspect);
+        phiV = r.phi; stretchV = r.stretch;
+      }
     }
     const U = (s) => (phiU ? look(phiU, s) : s);
     const V = (t) => (phiV ? look(phiV, t) : t);
     const rect = (u, v) => [u + (1 - u) * look(devL, v) + u * look(devR, v), v + (1 - v) * look(devT, u) + v * look(devB, u)];
-    const map = (s, t) => { const u = U(s), v = V(t), r = rect(u, v); return E.applyH(Hm, r[0], r[1]); };
+    // what is left after the outline: a smooth shift down (in output units) that straightens the lines
+    const fld = opts.field !== false && ol.field && ol.field.d && ol.field.d.length === ol.field.nx * ol.field.ny ? ol.field : null;
+    const shift = fld ? (s, t) => fieldAt(fld, s, t) : null;
+    const map = (s, t) => { const u = U(s), v = V(shift ? t + shift(s, t) : t), r = rect(u, v); return E.applyH(Hm, r[0], r[1]); };
     // inverse by Newton iterations (for tests and for placing marks)
     const invert = (x, y, s0, t0) => {
       let s = s0 != null ? s0 : 0.5, t = t0 != null ? t0 : 0.5;
@@ -3502,8 +3545,10 @@ function FolioOutline(E) {
       return [s, t];
     };
     return {
-      H: Hm, aspect: aspect * (stretchU / stretchV), stretchU, stretchV, curved: curvedTB || curvedLR,
-      map, invert, U, V, devT, devB, devL, devR, look,
+      H: Hm, Hi, aspect: aspect * (stretchU / stretchV), stretchU, stretchV, curved: curvedTB || curvedLR,
+      map, invert, U, V, devT, devB, devL, devR, look, pose,
+      rectOf: (s, t) => rect(U(s), V(shift ? t + shift(s, t) : t)),
+      field: fld,
       // fast row helpers for the warp
       cols(n) {
         const u = new Float64Array(n), dt = new Float64Array(n), db = new Float64Array(n);
@@ -3511,7 +3556,628 @@ function FolioOutline(E) {
         return { u, dt, db };
       },
       row(t) { const v = V(t); return { v, dl: look(devL, v), dr: look(devR, v) }; },
+      rowAt(v) { return { dl: look(devL, v), dr: look(devR, v) }; },
+      phiV,
     };
+  }
+  // the residual field: grid nx x ny over the output square, bilinear
+  function fieldAt(fl, s, t) {
+    const nx = fl.nx, ny = fl.ny, d = fl.d;
+    const fx = clamp(s, 0, 1) * (nx - 1), fy = clamp(t, 0, 1) * (ny - 1);
+    const i = Math.min(nx - 2, fx | 0), j = Math.min(ny - 2, fy | 0), a = fx - i, b = fy - j;
+    return (d[j * nx + i] * (1 - a) + d[j * nx + i + 1] * a) * (1 - b) + (d[(j + 1) * nx + i] * (1 - a) + d[(j + 1) * nx + i + 1] * a) * b;
+  }
+
+  /* ------------------------------------------------------------------ straightening from the print */
+  // Lines of print, ruled lines and table rules run straight across a page. Where the outline alone
+  // cannot describe how the page bends (an edge outside the photo or lost in the gutter, a page that
+  // bends more in the middle than along its edges), the lines left curved by a first flattening show
+  // it. Down each column u of the rectified page (a straight ruling of the bent page) every line lies at
+  //   v = T(u) + y * h(u)
+  // where y is the line's height on the page, T the top of the page and h how tall the page looks in
+  // that column (how close to the camera it is). Fitting T and h to all the lines gives new top and
+  // bottom curves for the outline: flattening through them straightens the lines, and h tells the arc
+  // length correction how much each strip turns away from the camera.
+
+  // Text lines, rules and ruled lines in a small grey page, followed across it: the page is cut into
+  // narrow vertical strips; in each strip the rows of ink form peaks (one per line), and peaks of
+  // neighbouring strips at about the same height are joined into tracks. Robust to letters that touch
+  // the next line, wide word spacing, broken print and handwriting; a gap between columns of text simply
+  // ends the tracks.
+  function lineSegments(L, w, h) {
+    const N = w * h;
+    const bg = Float32Array.from(L);
+    const r = Math.max(3, Math.round(Math.max(w, h) / 90));
+    E.fastClose(bg, w, h, r); // the paper, with the print closed away
+    { const tmp = new Float32Array(N); E.boxBlur(bg, w, h, r, tmp); }
+    const ink = new Uint8Array(N);
+    for (let i = 0; i < N; i++) if (bg[i] > 50 && L[i] < 0.8 * bg[i]) ink[i] = 1;
+    const inkAll = ink.slice();
+    // long vertical strokes (a margin line, the columns of a table, a picture's edge) out
+    const vrun = Math.max(12, Math.round(h / 25));
+    for (let x = 0; x < w; x++) {
+      let y = 0;
+      while (y < h) {
+        if (!ink[y * w + x]) { y++; continue; }
+        let e = y;
+        while (e < h && ink[e * w + x]) e++;
+        if (e - y > vrun) for (let k = y; k < e; k++) ink[k * w + x] = 0;
+        y = e;
+      }
+    }
+    // strips and their row profiles
+    const sw = Math.max(8, Math.round(w / 36)), step = Math.max(4, sw >> 1);
+    const nS = Math.max(1, Math.floor((w - sw) / step) + 1);
+    const prof = [];
+    for (let k = 0; k < nS; k++) {
+      const x0 = k * step, p = new Float32Array(h);
+      for (let y = 0; y < h; y++) { let c = 0; const row = y * w + x0; for (let x = 0; x < sw; x++) c += ink[row + x]; p[y] = c; }
+      prof.push(p);
+    }
+    // line spacing: autocorrelation of the profiles of the middle strips
+    const maxLag = Math.max(12, Math.round(h / 8));
+    const ac = new Float64Array(maxLag + 1);
+    for (let k = Math.floor(nS * 0.2); k < Math.ceil(nS * 0.8); k++) {
+      const p = prof[k];
+      let m = 0;
+      for (let y = 0; y < h; y++) m += p[y];
+      m /= h;
+      for (let lag = 0; lag <= maxLag; lag++) { let s2 = 0; for (let y = 0; y + lag < h; y++) s2 += (p[y] - m) * (p[y + lag] - m); ac[lag] += s2; }
+    }
+    // the first clear repeat: a local maximum standing out from the dip before it
+    let Ls = 0;
+    const minLag = Math.max(6, Math.round(h / 150)); // finer than this is not print we can follow
+    for (let lag = minLag; lag < maxLag; lag++) {
+      if (!(ac[lag] > 0.04 * ac[0] && ac[lag] >= ac[lag - 1] && ac[lag] >= ac[lag + 1])) continue;
+      let dip = ac[lag];
+      for (let j = Math.floor(lag / 2); j < lag; j++) dip = Math.min(dip, ac[j]);
+      if (ac[lag] - dip > 0.04 * ac[0]) { Ls = lag; break; }
+    }
+    if (!Ls || Ls > h / 10) {
+      // few lines (a worksheet, a form): the typical distance between neighbouring peaks instead
+      const ds = [];
+      for (let k = Math.floor(nS * 0.15); k < Math.ceil(nS * 0.85); k++) {
+        const p = prof[k];
+        let mx = 0;
+        for (let y = 0; y < h; y++) mx = Math.max(mx, p[y]);
+        let last = -1;
+        for (let y = 2; y < h - 2; y++) {
+          const v = p[y - 1] + 2 * p[y] + p[y + 1];
+          if (v < 1.2 * mx || v < p[y - 2] + 2 * p[y - 1] + p[y] || v < p[y] + 2 * p[y + 1] + p[y + 2]) continue;
+          if (last >= 0 && y - last >= minLag) ds.push(y - last);
+          last = y;
+        }
+      }
+      if (ds.length < 10) return { segs: [], lineH: 0, ink, inkAll };
+      ds.sort((a, b) => a - b);
+      Ls = ds[Math.floor(ds.length * 0.35)];
+    }
+    // peaks in each (lightly smoothed) profile
+    const sig = Math.max(0.8, Ls / 8), rad = Math.ceil(2 * sig);
+    const ker = [];
+    for (let i = -rad; i <= rad; i++) ker.push(Math.exp(-(i * i) / (2 * sig * sig)));
+    const peaks = [];
+    const sm = new Float32Array(h);
+    for (let k = 0; k < nS; k++) {
+      const p = prof[k];
+      let mx = 0;
+      for (let y = 0; y < h; y++) {
+        let a = 0, c = 0;
+        for (let i = -rad; i <= rad; i++) { const yy = y + i; if (yy >= 0 && yy < h) { a += p[yy] * ker[i + rad]; c += ker[i + rad]; } }
+        sm[y] = a / c;
+        if (sm[y] > mx) mx = sm[y];
+      }
+      const pk = [];
+      const thr = Math.max(0.12 * sw, 0.2 * mx);
+      for (let y = 1; y < h - 1; y++) {
+        if (sm[y] < thr || sm[y] < sm[y - 1] || sm[y] < sm[y + 1]) continue;
+        // a clear valley on both sides within a line spacing
+        let lo1 = sm[y], lo2 = sm[y];
+        for (let d = 1; d <= Math.ceil(0.6 * Ls) && y - d >= 0; d++) lo1 = Math.min(lo1, sm[y - d]);
+        for (let d = 1; d <= Math.ceil(0.6 * Ls) && y + d < h; d++) lo2 = Math.min(lo2, sm[y + d]);
+        if (Math.max(lo1, lo2) > 0.6 * sm[y]) continue;
+        const den = sm[y - 1] - 2 * sm[y] + sm[y + 1];
+        const off = den < 0 ? clamp((0.5 * (sm[y - 1] - sm[y + 1])) / den, -0.5, 0.5) : 0;
+        if (pk.length && y + off - pk[pk.length - 1] < 0.45 * Ls) { if (sm[y] > sm[Math.round(pk[pk.length - 1])]) pk[pk.length - 1] = y + off; continue; }
+        pk.push(y + off);
+      }
+      peaks.push(pk);
+    }
+    // join peaks across strips into tracks
+    const tracks = [], active = [];
+    const reach = 0.33 * Ls;
+    for (let k = 0; k < nS; k++) {
+      const xc = k * step + sw / 2;
+      const used = new Uint8Array(peaks[k].length);
+      // continue active tracks with the nearest peak
+      const order = active.map((t, i) => i);
+      for (const ti of order) {
+        const t = active[ti];
+        if (!t) continue;
+        const n = t.pts.length;
+        let pred = t.pts[n - 1][1];
+        if (n >= 3) { const a = t.pts[n - 3], b = t.pts[n - 1]; pred += ((b[1] - a[1]) / (b[0] - a[0])) * (xc - b[0]); }
+        // across a gap (between columns of text) only a line that carries straight on continues the track
+        let best = -1, bd = t.miss ? 0.18 * Ls : reach;
+        peaks[k].forEach((y, i) => { if (!used[i] && Math.abs(y - pred) < bd) { bd = Math.abs(y - pred); best = i; } });
+        if (best >= 0) { used[best] = 1; t.pts.push([xc, peaks[k][best]]); t.miss = 0; }
+        else if (++t.miss > 1) { tracks.push(t); active[ti] = null; }
+      }
+      for (let i = active.length - 1; i >= 0; i--) if (!active[i]) active.splice(i, 1);
+      peaks[k].forEach((y, i) => { if (!used[i]) active.push({ pts: [[xc, y]], miss: 0 }); });
+    }
+    for (const t of active) tracks.push(t);
+    // split tracks where they step (onto another line)
+    const segs = [];
+    const push = (pts) => { if (pts.length >= 5) segs.push({ pts, x0: pts[0][0], x1: pts[pts.length - 1][0] }); };
+    for (const t of tracks) {
+      let cur = [t.pts[0]];
+      for (let i = 1; i < t.pts.length; i++) {
+        const p = t.pts[i], n = cur.length;
+        let pred = cur[n - 1][1];
+        if (n >= 3) { const a = cur[n - 3], b = cur[n - 1]; pred += ((b[1] - a[1]) / (b[0] - a[0])) * (p[0] - b[0]); }
+        if (Math.abs(p[1] - pred) > 0.2 * Ls) { push(cur); cur = [p]; } else cur.push(p);
+      }
+      push(cur);
+    }
+    return { segs, lineH: Ls, ink, inkAll };
+  }
+
+  // Vertical features for the other direction (a page bent across its height, like a folded letter):
+  // the left and right edges of blocks of print (the margins of a column of text) and long vertical
+  // rules, followed down the page through horizontal strips.
+  function edgeSegments(inkAll, ink, w, h, Ls) {
+    const sh = Math.max(8, Math.round(2.5 * Ls)), step = Math.max(4, sh >> 1);
+    const nS = Math.max(1, Math.floor((h - sh) / step) + 1);
+    const half = Math.max(2, Math.round(0.6 * Ls)); // bridges the gaps between words
+    const col = new Float32Array(w), cA = new Float32Array(w), sm = new Float32Array(w);
+    const strips = [];
+    const thr = 0.025;
+    for (let k = 0; k < nS; k++) {
+      const y0 = k * step;
+      col.fill(0); cA.fill(0);
+      for (let y = y0; y < Math.min(h, y0 + sh); y++) { const row = y * w; for (let x = 0; x < w; x++) { col[x] += ink[row + x]; cA[x] += inkAll[row + x]; } }
+      let acc = 0;
+      for (let x = 0; x < Math.min(w, half); x++) acc += col[x];
+      for (let x = 0; x < w; x++) {
+        if (x + half < w) acc += col[x + half];
+        if (x - half - 1 >= 0) acc -= col[x - half - 1];
+        sm[x] = acc / ((2 * half + 1) * sh);
+      }
+      const ev = [];
+      let x = 0;
+      while (x < w) {
+        while (x < w && sm[x] < thr) x++;
+        if (x >= w) break;
+        const a = x;
+        while (x < w && sm[x] >= thr) x++;
+        const b = x;
+        if (b - a < 3 * Ls) continue; // a block of print, not a stray mark
+        if (a > 2) ev.push({ x: a - 1 + (thr - sm[a - 1]) / Math.max(1e-6, sm[a] - sm[a - 1]) + 0.5, kind: 1 });
+        if (b < w - 2) ev.push({ x: b - 1 + (sm[b - 1] - thr) / Math.max(1e-6, sm[b - 1] - sm[b]) + 0.5, kind: 2 });
+      }
+      for (let xx = 1; xx < w - 1; xx++) if (cA[xx] >= 0.7 * sh && cA[xx] >= cA[xx - 1] && cA[xx] > cA[xx + 1]) ev.push({ x: xx + 0.5, kind: 3 });
+      strips.push({ y: y0 + sh / 2, ev });
+    }
+    const tracks = [], active = [];
+    for (const st of strips) {
+      const used = new Uint8Array(st.ev.length);
+      for (let ti = 0; ti < active.length; ti++) {
+        const t = active[ti];
+        if (!t) continue;
+        const n = t.pts.length;
+        let pred = t.pts[n - 1][0];
+        if (n >= 3) { const a = t.pts[n - 3], b = t.pts[n - 1]; pred += ((b[0] - a[0]) / (b[1] - a[1])) * (st.y - b[1]); }
+        let best = -1, bd = t.miss ? 0.3 * Ls : 0.6 * Ls;
+        st.ev.forEach((e, i) => { if (!used[i] && e.kind === t.kind && Math.abs(e.x - pred) < bd) { bd = Math.abs(e.x - pred); best = i; } });
+        if (best >= 0) { used[best] = 1; t.pts.push([st.ev[best].x, st.y]); t.miss = 0; }
+        else if (++t.miss > 1) { tracks.push(t); active[ti] = null; }
+      }
+      for (let i = active.length - 1; i >= 0; i--) if (!active[i]) active.splice(i, 1);
+      st.ev.forEach((e, i) => { if (!used[i]) active.push({ kind: e.kind, pts: [[e.x, st.y]], miss: 0 }); });
+    }
+    for (const t of active) tracks.push(t);
+    const segs = [];
+    const push = (pts, kind) => { if (pts.length >= 5) segs.push({ pts, kind }); };
+    for (const t of tracks) {
+      let cur = [t.pts[0]];
+      for (let i = 1; i < t.pts.length; i++) {
+        const p = t.pts[i], n = cur.length;
+        let pred = cur[n - 1][0];
+        if (n >= 3) { const a = cur[n - 3], b = cur[n - 1]; pred += ((b[0] - a[0]) / (b[1] - a[1])) * (p[1] - b[1]); }
+        if (Math.abs(p[0] - pred) > 0.35 * Ls) { push(cur, t.kind); cur = [p]; } else cur.push(p);
+      }
+      push(cur, t.kind);
+    }
+    return segs;
+  }
+
+  // Fit v = T(u) + y_seg * H(u) (T, H piecewise linear on K knots, smooth) to points of line segments.
+  // d: {u, v, seg, w} arrays; fixed: {seg: y} for segments whose height is known (the page's edges);
+  // T0, H0: starting curves on the knots.
+  function fitColumns(d, nSeg, fixed, T0, H0, K, lam) {
+    const n = d.u.length;
+    const ki = new Int32Array(n), kf = new Float64Array(n);
+    for (let k = 0; k < n; k++) { const p = clamp(d.u[k], 0, 1) * (K - 1); const i = Math.min(K - 2, p | 0); ki[k] = i; kf[k] = p - i; }
+    let T = Float64Array.from(T0), H = Float64Array.from(H0);
+    const y = new Float64Array(nSeg), rw = new Float64Array(n).fill(1);
+    const isFixed = (s) => Object.prototype.hasOwnProperty.call(fixed, s);
+    const at = (A, k) => A[ki[k]] * (1 - kf[k]) + A[ki[k] + 1] * kf[k];
+    const solveY = () => {
+      const num = new Float64Array(nSeg), den = new Float64Array(nSeg);
+      for (let k = 0; k < n; k++) { const s = d.seg[k], hv = at(H, k), w = d.w[k] * rw[k]; num[s] += w * hv * (d.v[k] - at(T, k)); den[s] += w * hv * hv; }
+      for (let s = 0; s < nSeg; s++) y[s] = isFixed(s) ? fixed[s] : den[s] > 0 ? num[s] / den[s] : 0;
+    };
+    const H0m = H0.reduce((a, b) => a + b, 0) / K, T0m = T0.reduce((a, b) => a + b, 0) / K;
+    const hasTop = Object.keys(fixed).length > 0, both = Object.keys(fixed).length > 1;
+    const fixedY = hasTop ? fixed[Object.keys(fixed)[0]] : null;
+    let sumW = 0;
+    for (let k = 0; k < n; k++) sumW += d.w[k];
+    const lamE = lam * sumW; // smoothness relative to the amount of data
+    solveY();
+    for (let it = 0; it < 14; it++) {
+      // T, H given y: normal equations with a second-difference penalty
+      const M = 2 * K, A = [], b = new Array(M).fill(0);
+      for (let i = 0; i < M; i++) A.push(new Float64Array(M));
+      for (let k = 0; k < n; k++) {
+        const w = d.w[k] * rw[k];
+        if (!w) continue;
+        const i = ki[k], f = kf[k], ys = y[d.seg[k]];
+        const idx = [i, i + 1, K + i, K + i + 1], val = [1 - f, f, ys * (1 - f), ys * f];
+        for (let a = 0; a < 4; a++) {
+          b[idx[a]] += w * val[a] * d.v[k];
+          for (let c = 0; c < 4; c++) A[idx[a]][idx[c]] += w * val[a] * val[c];
+        }
+      }
+      for (const off of [0, K]) for (let j = 1; j < K - 1; j++) {
+        const idx = [off + j - 1, off + j, off + j + 1], cf = [1, -2, 1];
+        for (let a = 0; a < 3; a++) for (let c = 0; c < 3; c++) A[idx[a]][idx[c]] += lamE * cf[a] * cf[c];
+      }
+      // a whisper of the starting curves keeps knots without any data defined
+      for (let j = 0; j < K; j++) { A[j][j] += 1e-6 * sumW; b[j] += 1e-6 * sumW * T0[j]; A[K + j][K + j] += 1e-6 * sumW; b[K + j] += 1e-6 * sumW * H0[j]; }
+      const z = gauss(A.map((r) => Array.from(r)), b);
+      if (!z) return null;
+      for (let j = 0; j < K; j++) { T[j] = z[j]; H[j] = z[K + j]; }
+      // gauge: the heights y are only known up to scale (and offset) unless both edges are known
+      if (!both) {
+        const Hm = H.reduce((a, c) => a + c, 0) / K;
+        if (!(Hm > 1e-6)) return null;
+        const kk = H0m / Hm;
+        if (hasTop) {
+          // keep the known edge (height fixedY) where it is: T' = T + (1 - kk) * fixedY * H, H' = kk * H
+          for (let j = 0; j < K; j++) { T[j] += (1 - kk) * fixedY * H[j]; H[j] *= kk; }
+        } else {
+          for (let j = 0; j < K; j++) H[j] *= kk;
+          const Tm = T.reduce((a, c) => a + c, 0) / K;
+          for (let j = 0; j < K; j++) T[j] += T0m - Tm;
+        }
+      }
+      solveY();
+      // robust weights: lines that are not lines (a curve in a picture) and stray points drop out
+      if (it >= 2) {
+        const res = new Float64Array(n), absr = [];
+        for (let k = 0; k < n; k++) { res[k] = d.v[k] - at(T, k) - y[d.seg[k]] * at(H, k); if (d.w[k]) absr.push(Math.abs(res[k])); }
+        absr.sort((a, c) => a - c);
+        const sc = Math.max(d.minScale || 1e-4, 1.4826 * absr[absr.length >> 1]);
+        for (let k = 0; k < n; k++) { const u = res[k] / (4.685 * sc); rw[k] = Math.abs(u) < 1 ? (1 - u * u) * (1 - u * u) : 0; }
+      }
+    }
+    // residuals: per point and per segment
+    const res = new Float64Array(n);
+    for (let k = 0; k < n; k++) res[k] = d.v[k] - at(T, k) - y[d.seg[k]] * at(H, k);
+    return { T, H, y, res, rw, at };
+  }
+
+  // A better outline for a bent page from the lines printed on it, or null when the print gives no
+  // clear answer (or the outline already straightens it). opts: {scale, W, H} as for warpOutline.
+  // First the lines of print (a page bent around its height: a book page, a curled sheet); if they are
+  // straight already, the edges of the columns of print and vertical rules (a page bent across its
+  // width: a folded letter).
+  function refineOutline(img, ol, opts) {
+    opts = opts || {};
+    if (opts.flatten === false) return null;
+    const k = opts.scale || 1;
+    const Wp = opts.W || img.width * k, Hp = opts.H || img.height * k;
+    const M1 = mapper(ol, Wp, Hp, { flatten: true });
+    if (!M1.H || !M1.Hi) return null;
+    const long = opts.long || 1100;
+    const w1 = M1.aspect >= 1 ? long : Math.max(64, Math.round(long * M1.aspect));
+    const h1 = M1.aspect >= 1 ? Math.max(64, Math.round(long / M1.aspect)) : long;
+    const p1 = warpOutline(img, ol, w1, h1, { scale: k, W: Wp, H: Hp, bicubic: false, flatten: true });
+    const L = E.luma(p1);
+    const ls = lineSegments(L, w1, h1);
+    const tol = Math.max(3, 0.004 * Math.max(Wp, Hp));
+    const ctx = {
+      ol, M1, S: ol.sides || [], Wp, Hp, w1, h1, opts, G: 65,
+      K: (typeof process !== 'undefined' && process.env && process.env.FOLIO_K) ? +process.env.FOLIO_K : 21,
+      onFrame: (p) => p[0] < tol || p[1] < tol || p[0] > Wp - 1 - tol || p[1] > Hp - 1 - tol,
+    };
+    if (opts.debug) Object.assign(opts.debug, { p1, segs: ls.segs, w1, h1, M1 });
+    let res = refineAcross(ctx, 'h', ls.segs, ls.lineH);
+    if (!res.outline && ls.lineH && opts.vertical !== false) {
+      const vs = edgeSegments(ls.inkAll, ls.ink, w1, h1, ls.lineH);
+      if (opts.debug) opts.debug.vsegs = vs;
+      const rv = refineAcross(ctx, 'v', vs, ls.lineH);
+      rv.info.h = res.info;
+      res = rv;
+    }
+    if (res.outline) {
+      res.outline.paper = paperColour(p1, L);
+      // what the model of a bent page cannot describe (a corner curling on its own, a page that is
+      // bent in more than one place) is taken out by a smooth field fitted to the lines that remain
+      if (res.info.dir === 'h' && opts.residual !== false) {
+        const fr = residualField(img, res.outline, ctx);
+        res.info.field = fr.info;
+        if (fr.field) res.outline = Object.assign({}, res.outline, { field: fr.field });
+      }
+    }
+    return res;
+  }
+
+  // Lines of print still curved after the refinement: a smooth field of vertical shifts (on a coarse
+  // grid over the page, in output units) that makes them straight and level.
+  function residualField(img, ol2, ctx) {
+    const { Wp, Hp, opts } = ctx;
+    const k = opts.scale || 1;
+    const M2 = mapper(ol2, Wp, Hp, { flatten: true });
+    const long = opts.long || 1100;
+    const w2 = M2.aspect >= 1 ? long : Math.max(64, Math.round(long * M2.aspect));
+    const h2 = M2.aspect >= 1 ? Math.max(64, Math.round(long / M2.aspect)) : long;
+    const p2 = warpOutline(img, ol2, w2, h2, { scale: k, W: Wp, H: Hp, bicubic: false, flatten: true, fill: ol2.paper });
+    const { segs } = lineSegments(E.luma(p2), w2, h2);
+    const info = { segs: segs.length };
+    if (opts.debug) Object.assign(opts.debug, { p2, segs2: segs, w2, h2 });
+    if (segs.length < 8) return { field: null, info: Object.assign(info, { why: 'few lines' }) };
+    const nx = 12, ny = clamp(Math.round((12 * h2) / w2), 8, 20), NC = nx * ny;
+    // points: s, t (output units), segment
+    const S = [], T = [], G = [], Wt = [];
+    segs.forEach((sg, gi) => { for (const p of sg.pts) { S.push(p[0] / w2); T.push(p[1] / h2); G.push(gi); Wt.push(1); } });
+    const n = S.length;
+    if (n < 200) return { field: null, info: Object.assign(info, { why: 'little print' }) };
+    const ci = new Int32Array(n * 4), cw = new Float64Array(n * 4);
+    for (let q = 0; q < n; q++) {
+      const fx = clamp(S[q], 0, 1) * (nx - 1), fy = clamp(T[q], 0, 1) * (ny - 1);
+      const i = Math.min(nx - 2, fx | 0), j = Math.min(ny - 2, fy | 0), a = fx - i, b = fy - j;
+      ci[q * 4] = j * nx + i; ci[q * 4 + 1] = j * nx + i + 1; ci[q * 4 + 2] = (j + 1) * nx + i; ci[q * 4 + 3] = (j + 1) * nx + i + 1;
+      cw[q * 4] = (1 - a) * (1 - b); cw[q * 4 + 1] = a * (1 - b); cw[q * 4 + 2] = (1 - a) * b; cw[q * 4 + 3] = a * b;
+    }
+    const nSeg = segs.length;
+    const rw = new Float64Array(n).fill(1);
+    let D = new Float64Array(NC);
+    const px = 1 / h2;
+    const resid = (Dv) => {
+      // per segment the level that fits best, then each point's residual
+      const sw = new Float64Array(nSeg), sr = new Float64Array(nSeg), r = new Float64Array(n);
+      for (let q = 0; q < n; q++) {
+        let dq = 0; for (let m = 0; m < 4; m++) dq += Dv[ci[q * 4 + m]] * cw[q * 4 + m];
+        r[q] = T[q] - dq;
+        const w = Wt[q] * rw[q]; sw[G[q]] += w; sr[G[q]] += w * r[q];
+      }
+      for (let q = 0; q < n; q++) r[q] -= sw[G[q]] > 0 ? sr[G[q]] / sw[G[q]] : r[q];
+      return r;
+    };
+    const rms = (r) => { let a = 0, c = 0; for (let q = 0; q < n; q++) if (rw[q] > 0) { a += r[q] * r[q]; c++; } return Math.sqrt(a / Math.max(1, c)) / px; };
+    const r0 = resid(D);
+    const rms0 = rms(r0);
+    for (let it = 0; it < 4; it++) {
+      // normal equations with each segment's level eliminated
+      const A = []; for (let i = 0; i < NC; i++) A.push(new Float64Array(NC));
+      const b = new Float64Array(NC);
+      const segA = new Map();
+      let sumW = 0;
+      for (let q = 0; q < n; q++) {
+        const w = Wt[q] * rw[q];
+        if (!w) continue;
+        sumW += w;
+        for (let m = 0; m < 4; m++) {
+          const im = ci[q * 4 + m], vm = cw[q * 4 + m];
+          b[im] += w * vm * T[q];
+          for (let l = 0; l < 4; l++) A[im][ci[q * 4 + l]] += w * vm * cw[q * 4 + l];
+        }
+        let e = segA.get(G[q]);
+        if (!e) { e = { w: 0, t: 0, a: new Map() }; segA.set(G[q], e); }
+        e.w += w; e.t += w * T[q];
+        for (let m = 0; m < 4; m++) e.a.set(ci[q * 4 + m], (e.a.get(ci[q * 4 + m]) || 0) + w * cw[q * 4 + m]);
+      }
+      for (const [, e] of segA) {
+        if (!(e.w > 0)) continue;
+        const ent = [...e.a.entries()];
+        for (const [ia, va] of ent) {
+          b[ia] -= (va * e.t) / e.w;
+          for (const [ib, vb] of ent) A[ia][ib] -= (va * vb) / e.w;
+        }
+      }
+      // smooth (second differences both ways), and small (blank parts of the page get no shift)
+      const lam = 0.02 * sumW / NC, mu = 0.002 * sumW / NC;
+      const addD2 = (i0, i1, i2, wgt) => { const id = [i0, i1, i2], cf = [1, -2, 1]; for (let a = 0; a < 3; a++) for (let c = 0; c < 3; c++) A[id[a]][id[c]] += wgt * cf[a] * cf[c]; };
+      for (let j = 0; j < ny; j++) for (let i = 1; i < nx - 1; i++) addD2(j * nx + i - 1, j * nx + i, j * nx + i + 1, lam);
+      for (let j = 1; j < ny - 1; j++) for (let i = 0; i < nx; i++) addD2((j - 1) * nx + i, j * nx + i, (j + 1) * nx + i, lam);
+      for (let i = 0; i < NC; i++) A[i][i] += mu;
+      const z = gauss(A.map((r) => Array.from(r)), Array.from(b));
+      if (!z) return { field: null, info: Object.assign(info, { why: 'fit failed' }) };
+      D = Float64Array.from(z);
+      // robust: stray points (a word in italics, a dot) drop out
+      const r = resid(D), ab = [];
+      for (let q = 0; q < n; q++) ab.push(Math.abs(r[q]));
+      ab.sort((x, y) => x - y);
+      const sc = Math.max(0.3 * px, 1.4826 * ab[n >> 1]);
+      for (let q = 0; q < n; q++) { const u = r[q] / (4.685 * sc); rw[q] = Math.abs(u) < 1 ? (1 - u * u) * (1 - u * u) : 0; }
+    }
+    const rms1 = rms(resid(D));
+    // the same points, with the robust weights of the end, before the field
+    const rms0w = rms(r0);
+    let big = 0;
+    for (let i = 0; i < NC; i++) big = Math.max(big, Math.abs(D[i]));
+    Object.assign(info, { rms0: +rms0.toFixed(2), rms0w: +rms0w.toFixed(2), rms1: +rms1.toFixed(2), maxShift: +(big / px).toFixed(1) });
+    if (!(rms0w > (opts.minFieldRms || 0.7)) || !(rms1 < 0.6 * rms0w)) return { field: null, info: Object.assign(info, { why: 'not needed' }) };
+    if (big > 0.04) return { field: null, info: Object.assign(info, { why: 'too big' }) };
+    return { field: { nx, ny, d: Array.from(D, (v) => +v.toFixed(6)) }, info };
+  }
+  // the paper's colour in a page image (for anything outside the photo)
+  function paperColour(p1, L) {
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < L.length; i += 3) hist[L[i] | 0]++;
+    let acc = 0, tot = 0, cut = 255;
+    for (let v = 0; v < 256; v++) tot += hist[v];
+    for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= tot * 0.3) { cut = v; break; } }
+    let r = 0, g = 0, b = 0, c = 0;
+    const pd = p1.data;
+    for (let i = 0; i < L.length; i += 3) if (L[i] >= cut) { r += pd[i * 4]; g += pd[i * 4 + 1]; b += pd[i * 4 + 2]; c++; }
+    return c ? [Math.round(r / c), Math.round(g / c), Math.round(b / c)] : null;
+  }
+
+  // One direction of the refinement. In the rectified square of the first flattening ('h': u across,
+  // v down; 'v': the same turned a quarter), features lie at  across = A(along) + pos * B(along).
+  // 'h': features are lines of print, along = u (columns are the page's rulings), across = v.
+  // 'v': features are margins and rules, along = v, across = u.
+  function refineAcross(ctx, dir, segs, lineH) {
+    const { M1, S, w1, h1, G, K, opts, onFrame } = ctx;
+    const H = dir === 'h';
+    const info = { dir, segs: segs.length, lineH };
+    if (segs.length < 5) return { outline: null, info: Object.assign(info, { why: 'few lines' }) };
+    // the outline's own sides, in the rectified square: across position as a function of along
+    const sideA = H ? (t) => M1.look(M1.devT, t) : (t) => M1.look(M1.devL, t);
+    const sideB = H ? (t) => 1 + M1.look(M1.devB, t) : (t) => 1 + M1.look(M1.devR, t);
+    const toRect = (along, across) => (H ? [along, across] : [across, along]);
+    const d = { u: [], v: [], seg: [], w: [] };
+    // seg 0 / 1: the outline's sides at the start / end of 'across' where they are real page edges
+    const edgeFrac = [0, 0];
+    for (const [si, fn] of [[0, sideA], [1, sideB]]) {
+      let real = 0;
+      for (let g = 0; g < G; g++) {
+        const t = g / (G - 1), c = fn(t);
+        const r = toRect(t, c);
+        if (onFrame(E.applyH(M1.H, r[0], r[1]))) continue;
+        real++;
+        const curved = H ? S[si * 2] : S[si ? 1 : 3];
+        d.u.push(t); d.v.push(c); d.seg.push(si); d.w.push(curved ? 2.5 : 1.2);
+      }
+      edgeFrac[si] = real / G;
+    }
+    let nSeg = 2, npts = 0;
+    for (const sg of segs) {
+      for (const p of sg.pts) {
+        const r = M1.rectOf(p[0] / w1, p[1] / h1);
+        if (H) { d.u.push(r[0]); d.v.push(r[1]); } else { d.u.push(r[1]); d.v.push(r[0]); }
+        d.seg.push(nSeg); d.w.push(1);
+        npts++;
+      }
+      nSeg++;
+    }
+    let lo = 1, hi = 0;
+    for (let i = 0; i < d.u.length; i++) if (d.seg[i] >= 2) { lo = Math.min(lo, d.u[i]); hi = Math.max(hi, d.u[i]); }
+    const minSegs = H ? 8 : 4, minPts = H ? 200 : 60;
+    if (segs.length < minSegs || npts < minPts || hi - lo < 0.5) return { outline: null, info: Object.assign(info, { why: 'little print', npts, span: +(hi - lo).toFixed(2) }) };
+    const T0 = new Float64Array(K), H0 = new Float64Array(K);
+    for (let j = 0; j < K; j++) { const t = j / (K - 1); T0[j] = sideA(t); H0[j] = sideB(t) - T0[j]; }
+    const px = 1 / (H ? h1 : w1); // one pixel of the first flattening, in rectified units (roughly)
+    d.minScale = (H ? 0.25 : 0.4) * px;
+    const fixed = {};
+    if (edgeFrac[0] > 0.15) fixed[0] = 0;
+    if (edgeFrac[1] > 0.15) fixed[1] = 1;
+    let fit = null;
+    for (let pass = 0; pass < 2; pass++) {
+      fit = fitColumns(d, nSeg, fixed, T0, H0, K, opts.lam != null ? opts.lam : 0.002);
+      if (!fit) return { outline: null, info: Object.assign(info, { why: 'fit failed' }) };
+      // an edge the print disagrees with (traced along something else) is dropped
+      let again = false;
+      const segRms = (sg) => { let a = 0, c = 0; for (let i = 0; i < d.u.length; i++) if (d.seg[i] === sg) { a += fit.res[i] * fit.res[i]; c++; } return c ? Math.sqrt(a / c) : 0; };
+      let ta = 0, tc = 0;
+      for (let i = 0; i < d.u.length; i++) if (d.seg[i] >= 2 && fit.rw[i] > 0) { ta += fit.res[i] * fit.res[i]; tc++; }
+      const textRms = Math.sqrt(ta / Math.max(1, tc));
+      for (const sg of [0, 1]) if (sg in fixed && segRms(sg) > Math.max(3 * textRms, 1.5 * px)) {
+        delete fixed[sg];
+        for (let i = 0; i < d.u.length; i++) if (d.seg[i] === sg) d.w[i] = 0;
+        edgeFrac[sg] = 0; again = true;
+      }
+      if (!again) break;
+    }
+    // how far from the first flattening's model were the features, and how well does the fit explain them?
+    let e0 = 0, e1 = 0, c0 = 0;
+    {
+      const groups = new Map();
+      const m0 = (t) => { const p = clamp(t, 0, 1) * (K - 1), j = Math.min(K - 2, p | 0), f = p - j; return [T0[j] * (1 - f) + T0[j + 1] * f, H0[j] * (1 - f) + H0[j + 1] * f]; };
+      for (let i = 0; i < d.u.length; i++) {
+        const sg = d.seg[i];
+        if (sg < 2) continue;
+        const [t0, hh] = m0(d.u[i]);
+        const e = groups.get(sg) || { a: 0, b: 0, list: [] };
+        e.a += hh * (d.v[i] - t0); e.b += hh * hh; e.list.push([i, t0, hh]);
+        groups.set(sg, e);
+      }
+      for (const [, e] of groups) {
+        const ys = e.a / e.b;
+        for (const [i, t0, hh] of e.list) {
+          if (!(fit.rw[i] > 0)) continue;
+          const r0 = d.v[i] - t0 - ys * hh;
+          e0 += r0 * r0; e1 += fit.res[i] * fit.res[i]; c0++;
+        }
+      }
+    }
+    const rms0 = Math.sqrt(e0 / Math.max(1, c0)) / px, rms1 = Math.sqrt(e1 / Math.max(1, c0)) / px;
+    Object.assign(info, { npts, rms0: +rms0.toFixed(2), rms1: +rms1.toFixed(2), edges: edgeFrac.map((v) => +v.toFixed(2)), kept: c0 });
+    const minRms = opts.minRms || (H ? 0.6 : 1.0);
+    if (!(rms0 > minRms) || !(rms1 < (H ? 0.65 : 0.55) * rms0)) return { outline: null, info: Object.assign(info, { why: 'already straight' }) };
+    if (c0 < 0.75 * npts) return { outline: null, info: Object.assign(info, { why: 'unsure' }) };
+    const Tf = (t) => interpK(fit.T, t), Hf = (t) => interpK(fit.H, t);
+    function interpK(A, t) { const p = clamp(t, 0, 1) * (K - 1), j = Math.min(K - 2, p | 0), f = p - j; return A[j] * (1 - f) + A[j + 1] * f; }
+    for (let j = 0; j < K; j++) if (!(fit.H[j] > 0.2)) return { outline: null, info: Object.assign(info, { why: 'bad fit' }) };
+    // Where the photo (or the traced page) ends is not a page line: the new sides are page lines that
+    // keep nearly all of it, and the bits of the corners that fall outside are filled with paper.
+    const pA = [], pB = [];
+    for (let g = 0; g < G; g++) {
+      const t = g / (G - 1), t0 = Tf(t), hh = Hf(t);
+      pA.push((sideA(t) - t0) / hh);
+      pB.push((sideB(t) - t0) / hh);
+    }
+    pA.sort((a, b) => a - b); pB.sort((a, b) => a - b);
+    let ya = pA[Math.round((G - 1) * 0.88)], yb = pB[Math.round((G - 1) * 0.12)];
+    if (0 in fixed && edgeFrac[0] > 0.7) ya = Math.min(ya, 0);
+    if (1 in fixed && edgeFrac[1] > 0.7) yb = Math.max(yb, 1);
+    if (!(yb - ya > 0.3)) return { outline: null, info: Object.assign(info, { why: 'thin strip' }) };
+    // the new pair of sides (page lines at ya and yb) between the outline's other two sides
+    const Wp = ctx.Wp, Hp = ctx.Hp;
+    const photo = (r) => { const p = E.applyH(M1.H, r[0], r[1]); return [clamp(p[0], 0, Wp - 1), clamp(p[1], 0, Hp - 1)]; };
+    // the other two sides: along position as a function of across
+    const otherA = H ? (c) => M1.look(M1.devL, c) : (c) => M1.look(M1.devT, c);
+    const otherB = H ? (c) => 1 + M1.look(M1.devR, c) : (c) => 1 + M1.look(M1.devB, c);
+    const meet = (other, yv) => { let t = other(0.5); for (let it = 0; it < 10; it++) t = other(Tf(t) + yv * Hf(t)); return [t, Tf(t) + yv * Hf(t)]; };
+    const a0 = meet(otherA, ya), a1 = meet(otherB, ya), b1 = meet(otherB, yb), b0 = meet(otherA, yb);
+    const lineA = [], lineB = [], sideO1 = [], sideO0 = [];
+    for (let j = 0; j <= NSIDE; j++) {
+      const f = j / NSIDE;
+      const ta = a0[0] + (a1[0] - a0[0]) * f, tb = b1[0] + (b0[0] - b1[0]) * f;
+      lineA.push(photo(toRect(ta, Tf(ta) + ya * Hf(ta))));      // runs from the otherA side to the otherB side
+      lineB.push(photo(toRect(tb, Tf(tb) + yb * Hf(tb))));      // runs back from otherB to otherA
+      const c1 = a1[1] + (b1[1] - a1[1]) * f, c0b = b0[1] + (a0[1] - b0[1]) * f;
+      sideO1.push(photo(toRect(otherB(c1), c1)));              // the otherB side from lineA to lineB
+      sideO0.push(photo(toRect(otherA(c0b), c0b)));            // the otherA side from lineB to lineA
+    }
+    let corners, sides;
+    if (H) {
+      // corners TL, TR, BR, BL: lineA is the top (left -> right), lineB the bottom (right -> left)
+      corners = [lineA[0], lineA[NSIDE], lineB[0], lineB[NSIDE]];
+      sideO1[0] = corners[1].slice(); sideO1[NSIDE] = corners[2].slice();
+      sideO0[0] = corners[3].slice(); sideO0[NSIDE] = corners[0].slice();
+      sides = [lineA, S[1] ? sideO1 : null, lineB, S[3] ? sideO0 : null];
+    } else {
+      // lineA is the left side (top -> bottom), lineB the right side (bottom -> top); otherA = top
+      // side, otherB = bottom side. Outline sides run TL->TR, TR->BR, BR->BL, BL->TL.
+      const TL = lineA[0], BL = lineA[NSIDE], BR = lineB[0], TR = lineB[NSIDE];
+      corners = [TL, TR, BR, BL];
+      const left = lineA.slice().reverse(), right = lineB.slice().reverse();
+      // top side from TL to TR: sideO0 runs along the top (otherA) from lineB (TR) to lineA (TL)
+      const top = sideO0.slice().reverse(), bottom = sideO1.slice().reverse();
+      top[0] = TL.slice(); top[NSIDE] = TR.slice();
+      bottom[0] = BR.slice(); bottom[NSIDE] = BL.slice();
+      left[0] = BL.slice(); left[NSIDE] = TL.slice();
+      right[0] = TR.slice(); right[NSIDE] = BR.slice();
+      sides = [S[0] ? top : null, right, S[2] ? bottom : null, left];
+    }
+    const out = Object.assign({}, ctx.ol, { corners: corners.map((p) => p.slice()), sides, curved: true });
+    info.ya = +ya.toFixed(3); info.yb = +yb.toFixed(3);
+    out.refined = info;
+    return { outline: out, info };
   }
 
   /* ------------------------------------------------------------------ output size */
@@ -3559,20 +4225,59 @@ function FolioOutline(E) {
     const cols = M.cols(outW);
     const bicubic = opts.bicubic !== false;
     const ik = 1 / k;
+    const fill = opts.fill || null;
     let o = 0;
+    const fld = M.field;
+    // with a residual field the row a pixel samples moves with x: precomputed field per output row
+    const frow = fld ? new Float64Array(outW) : null;
+    const fxi = fld ? new Int32Array(outW) : null, fxa = fld ? new Float64Array(outW) : null;
+    const phiV = M.phiV, devLa = M.devL, devRa = M.devR, GM = devLa.length - 1;
+    if (fld) for (let x = 0; x < outW; x++) { const p = clamp((x + 0.5) / outW, 0, 1) * (fld.nx - 1); fxi[x] = Math.min(fld.nx - 2, p | 0); fxa[x] = p - fxi[x]; }
     for (let y = 0; y < outH; y++) {
-      const r = M.row((y + 0.5) / outH);
-      const v = r.v, dl = r.dl, dr = r.dr;
+      const ty = (y + 0.5) / outH;
+      const r = M.row(ty);
+      let v = r.v, dl = r.dl, dr = r.dr;
+      if (fld) {
+        const p = clamp(ty, 0, 1) * (fld.ny - 1), j = Math.min(fld.ny - 2, p | 0), b = p - j, d = fld.d, nx = fld.nx;
+        for (let x = 0; x < outW; x++) {
+          const i = fxi[x], a = fxa[x];
+          frow[x] = (d[j * nx + i] * (1 - a) + d[j * nx + i + 1] * a) * (1 - b) + (d[(j + 1) * nx + i] * (1 - a) + d[(j + 1) * nx + i + 1] * a) * b;
+        }
+      }
       for (let x = 0; x < outW; x++, o += 4) {
         const u = cols.u[x];
+        if (fld) {
+          // v = V(t + shift), dl, dr = the side deviations there (table lookups, inlined)
+          const tt = ty + frow[x];
+          if (phiV) { const pp = (tt < 0 ? 0 : tt > 1 ? 1 : tt) * GM, ii = pp < GM ? pp | 0 : GM - 1, ff = pp - ii; v = phiV[ii] + (phiV[ii + 1] - phiV[ii]) * ff; } else v = tt;
+          const pv = (v < 0 ? 0 : v > 1 ? 1 : v) * GM, iv = pv < GM ? pv | 0 : GM - 1, fv = pv - iv;
+          dl = devLa[iv] + (devLa[iv + 1] - devLa[iv]) * fv;
+          dr = devRa[iv] + (devRa[iv + 1] - devRa[iv]) * fv;
+        }
         const ru = u + (1 - u) * dl + u * dr;
         const rv = v + (1 - v) * cols.dt[x] + v * cols.db[x];
         const z = h6 * ru + h7 * rv + h8;
         let sx = ((h0 * ru + h1 * rv + h2) / z) * ik - 0.5;
         let sy = ((h3 * ru + h4 * rv + h5) / z) * ik - 0.5;
+        let fa = 0;
+        if (fill) {
+          // outside the photo: paper colour instead of a smear of the photo's edge
+          const ox = sx < 0 ? -sx : sx > wm ? sx - wm : 0, oy = sy < 0 ? -sy : sy > hm ? sy - hm : 0;
+          fa = (ox > oy ? ox : oy) - 0.5;
+          if (fa >= 1) { d[o] = fill[0]; d[o + 1] = fill[1]; d[o + 2] = fill[2]; d[o + 3] = 255; continue; }
+          if (fa < 0) fa = 0;
+        }
         if (sx < 0) sx = 0; else if (sx > wm) sx = wm;
         if (sy < 0) sy = 0; else if (sy > hm) sy = hm;
         const ix = sx | 0, iy = sy | 0;
+        if (fa > 0) {
+          const tx = sx - ix, ty = sy - iy, x1 = ix < wm ? ix + 1 : ix, y1 = iy < hm ? iy + 1 : iy;
+          const p00 = (iy * w + ix) << 2, p01 = (iy * w + x1) << 2, p10 = (y1 * w + ix) << 2, p11 = (y1 * w + x1) << 2;
+          const a = (1 - tx) * (1 - ty), b = tx * (1 - ty), c = (1 - tx) * ty, e = tx * ty;
+          for (let ch = 0; ch < 3; ch++) d[o + ch] = (s[p00 + ch] * a + s[p01 + ch] * b + s[p10 + ch] * c + s[p11 + ch] * e) * (1 - fa) + fill[ch] * fa;
+          d[o + 3] = 255;
+          continue;
+        }
         if (!bicubic || ix < 1 || iy < 1 || ix > w - 3 || iy > h - 3) {
           const tx = sx - ix, ty = sy - iy, x1 = ix < wm ? ix + 1 : ix, y1 = iy < hm ? iy + 1 : iy;
           const p00 = (iy * w + ix) << 2, p01 = (iy * w + x1) << 2, p10 = (y1 * w + ix) << 2, p11 = (y1 * w + x1) << 2;
@@ -3618,7 +4323,7 @@ function FolioOutline(E) {
   // a plain quad as an outline
   const fromQuad = (q, kind) => ({ corners: q.map((p) => p.slice()), sides: [null, null, null, null], kind: kind || 'sheet' });
 
-  return { analyze, analyzeSheet, analyzeBook, traceSide, makeGuide, mapper, outlineSize, warpOutline, normalise, denormalise, fromQuad, insetOutline, sampleOutside, _paperRegion: paperRegion };
+  return { analyze, analyzeSheet, analyzeBook, traceSide, makeGuide, mapper, outlineSize, warpOutline, refineOutline, normalise, denormalise, fromQuad, insetOutline, sampleOutside, _paperRegion: paperRegion, _lineSegments: lineSegments };
 }
 if (typeof module !== 'undefined') module.exports = FolioOutline;
 
@@ -3804,13 +4509,24 @@ function FolioPipeline(E, O) {
     return O.fromQuad(denorm(p.quad || FULL, W, H), p.book ? 'book' : 'sheet');
   }
 
+  // The outline to flatten through: the page's outline, improved from the lines printed on the page
+  // where they show it bends differently (an edge outside the photo, a page curling into the spine).
+  function flatOutline(img, ol, p, opts) {
+    if (p.flatten === false || !O.refineOutline) return ol;
+    try {
+      const rf = O.refineOutline(img, ol, opts || {});
+      return rf && rf.outline ? rf.outline : ol;
+    } catch (e) { return ol; }
+  }
+
   // Cut the page out of the photo, flattened, at native resolution (capped at p.maxLong).
   function cutPage(img, p) {
     const W = img.width, H = img.height;
     const ol = outlineOf(p, W, H);
     if (p.book && p.book.side) ol.book = { side: p.book.side };
-    const [ow, oh] = O.outlineSize(ol, W, H, p.maxLong || 4200, { snap: p.snap !== false, minLong: Math.min(p.maxLong || 4200, 1600) });
-    const page = O.warpOutline(img, ol, ow, oh, { flatten: p.flatten !== false });
+    const fl = flatOutline(img, ol, p);
+    const [ow, oh] = O.outlineSize(fl, W, H, p.maxLong || 4200, { snap: p.snap !== false, minLong: Math.min(p.maxLong || 4200, 1600) });
+    const page = O.warpOutline(img, fl, ow, oh, { flatten: p.flatten !== false, fill: fl.paper });
     // what the page lies on, just outside each side (to recognise bits of it left inside the borders)
     if (p.fingers !== false) page.outside = O.sampleOutside(img, ol, { skip: spineSkip(p) });
     return page;
@@ -3908,8 +4624,9 @@ function FolioPipeline(E, O) {
     const src = pixels(bmp, 1000);
     bmp.close && bmp.close();
     const ol = outlineOf(p, W, H);
-    const [ow, oh] = O.outlineSize(ol, W, H, 360, { snap: p.snap !== false, minLong: 360 });
-    const page = O.warpOutline(src, ol, ow, oh, { scale: W / src.width, W, H, bicubic: false });
+    const fl = flatOutline(src, ol, p, { scale: W / src.width, W, H, long: 760 });
+    const [ow, oh] = O.outlineSize(fl, W, H, 360, { snap: p.snap !== false, minLong: 360 });
+    const page = O.warpOutline(src, fl, ow, oh, { scale: W / src.width, W, H, bicubic: false, flatten: p.flatten !== false, fill: fl.paper });
     if (p.book && p.book.side) E.liftGutter(page, p.book.side === 'left' ? 'right' : 'left');
     const bg = E.estimateBackground(page);
     if (p.fingers !== false) E.fillIntrusions(page, bg, O.sampleOutside(src, ol, { scale: W / src.width, skip: spineSkip(p) }), { spine: spineOf(p) });
@@ -3932,6 +4649,17 @@ function FolioPipeline(E, O) {
     if (det && wantPrint) res.print = Array.from(E.fingerprint(img, det.quad));
     if (det) res.sharp = sharpness(img, det.quad);
     return res;
+  }
+  // The same from a small bitmap of the frame (made by the browser, off the main thread's canvas)
+  let liveCanvas = null;
+  function liveBitmap(bmp, prev, wantPrint, book) {
+    const w = bmp.width, h = bmp.height;
+    if (!liveCanvas || liveCanvas.width !== w || liveCanvas.height !== h) liveCanvas = canvas(w, h);
+    const g = liveCanvas.getContext('2d', { willReadFrequently: true });
+    g.drawImage(bmp, 0, 0);
+    if (bmp.close) bmp.close();
+    const id = g.getImageData(0, 0, w, h);
+    return live(id.data.buffer, w, h, prev, wantPrint, book);
   }
   // focus measure inside the page area of a small frame (mean absolute Laplacian of luminance)
   function sharpness(img, quad) {
@@ -3977,13 +4705,13 @@ function FolioPipeline(E, O) {
     return { rotate: best, pw, ph };
   }
 
-  return { ingest, detect, process, processMany, capture, previews, live, printDiff, alignPhoto };
+  return { ingest, detect, process, processMany, capture, previews, live, liveBitmap, printDiff, alignPhoto };
 }
 
 const FolioProcessor = (() => {
   // Two workers: one keeps the live camera outline running while the other does the heavy HD work,
   // so the viewfinder never freezes while a page is being processed.
-  const LIVE = new Set(['live', 'printDiff', 'alignPhoto']);
+  const LIVE = new Set(['live', 'liveBitmap', 'printDiff', 'alignPhoto']);
   let main = null;
   function local() {
     if (!main) { const E = FolioEngine(); main = FolioPipeline(E, FolioOutline(E)); }
@@ -4050,6 +4778,7 @@ const FolioProcessor = (() => {
     capture: (blob, opts) => call('capture', [blob, opts]),
     previews: (blob, p) => call('previews', [blob, p]),
     live: (buf, w, h, prev, wantPrint, book) => call('live', [buf, w, h, prev, wantPrint, book], [buf]),
+    liveBitmap: (bmp, prev, wantPrint, book) => call('liveBitmap', [bmp, prev, wantPrint, book], [bmp]),
     printDiff: (a, b) => call('printDiff', [a, b]),
     alignPhoto: (blob, buf, w, h) => call('alignPhoto', [blob, buf, w, h], [buf]),
     usesWorker: async () => !!(await start()),
@@ -4524,7 +5253,7 @@ const Folio = {};
   F.DEFAULTS = {
     autoCapture: true, filter: 'auto', darken: false, fingers: true, snap: true, haptics: true, sound: true,
     maxQuality: true, scanQuality: 'hd', flatten: true, pageSize: 'a4', quality: 'hd', searchable: false, theme: 'system', dateInName: true,
-    v: 4,
+    v: 5,
     classes: [], subjects: ['Maths', 'English', 'Global Perspectives'],
     kinds: ['Worksheet', 'Test', 'Homework', 'Notes', 'Past paper', 'Mark scheme', 'Admin'],
     folders: {}, // remembered cloud folders: { 'gdrive:Maths': {...}, 'onedrive:*': {...} }
@@ -4537,13 +5266,11 @@ const Folio = {};
     if (!(s.v >= 2)) {
       // someone who used the first version: tell them once what changed
       if (Object.keys(s).length) F.whatsNew = 'Folio now scans in HD, with exact edge-to-edge cropping';
-      Object.assign(F.settings, { v: 4, scanQuality: 'hd', quality: 'hd', maxQuality: true });
+      Object.assign(F.settings, { v: 5, scanQuality: 'hd', quality: 'hd', maxQuality: true });
       F.saveSettings();
-    } else if (s.v < 4) {
-      F.whatsNew = s.v < 3
-        ? 'New: tap Select (or hold a scan) to share or delete several scans at once'
-        : 'New: select several scans and share them all in one go, to OneDrive or anywhere';
-      F.settings.v = 4;
+    } else if (s.v < 5) {
+      F.whatsNew = 'New: curved and folded pages come out flat, and the camera outline moves smoothly';
+      F.settings.v = 5;
       F.saveSettings();
     }
     F.applyTheme();
@@ -5635,8 +6362,13 @@ const Folio = {};
     let doc = null, shots = 0, pageCount = 0, lastThumb = null, torchOn = false, alive = true, capturing = false;
     const small = document.createElement('canvas');
     const sctx = small.getContext('2d', { willReadFrequently: true });
-    // detection state
-    const det = { busy: false, last: 0, smooth: null, seen: 0, lastSeen: 0, hist: [], sharp: [] };
+    // detection state (the page outline found in the live picture, as fast as the worker can go)
+    const det = { busy: false, last: 0, smooth: null, seen: 0, lastSeen: 0, hist: [], sharp: [], frames: 0, grabbed: -1, gap: 0, bitmaps: null };
+    // what the outline on screen shows: the detections, filtered (steady when the page is still, quick
+    // when it moves) and carried forward by their speed, redrawn every frame the display shows
+    const view = { f: null, v: null, t: 0, q: null, last: 0, on: false, pts: '', geo: null };
+    const LIVE_PX = 288;
+    let useVFC = false, vfc = 0;
     // auto-capture state
     const auto = { armed: true, stableAt: 0, print: null, quadAtShot: null, lostAt: 0 };
     const COUNTDOWN = 750;
@@ -5647,10 +6379,10 @@ const Folio = {};
       video.setAttribute('playsinline', '');
       video.muted = true;
       overlay = svg('svg', { class: 'overlay' });
-      poly = svg('polygon', { class: 'quad searching', points: '' });
+      poly = svg('polygon', { class: 'quad gone', points: '' });
       guide = svg('line', { class: 'guide', x1: 0, y1: 0, x2: 0, y2: 0 });
       overlay.append(poly, guide);
-      for (let i = 0; i < 4; i++) { const c = svg('circle', { class: 'corner', r: 6, cx: -50, cy: -50 }); cornerDots.push(c); overlay.append(c); }
+      for (let i = 0; i < 4; i++) { const c = svg('circle', { class: 'corner gone', r: 6, cx: -50, cy: -50 }); cornerDots.push(c); overlay.append(c); }
       const flash = h('div', { class: 'flash' });
       hintEl = h('div', { class: 'hint', 'aria-live': 'polite' }, 'Starting camera…');
       // shutter with progress ring
@@ -5686,7 +6418,7 @@ const Folio = {};
       const vis = () => { if (document.hidden) stopStream(); else if (alive && !stream) start(); };
       document.addEventListener('visibilitychange', vis);
       offs.push(() => document.removeEventListener('visibilitychange', vis));
-      const rs = () => drawOverlay();
+      const rs = () => { view.geo = null; drawOverlay(); };
       window.addEventListener('resize', rs);
       offs.push(() => window.removeEventListener('resize', rs));
       return root;
@@ -5744,6 +6476,11 @@ const Folio = {};
         } catch (e) { /* not supported */ }
         try { if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { wakeLock = null; }
         setHint(mode === 'book' ? 'Fit both pages in the frame' : 'Point at a page');
+        // a new detection for every new camera frame (when the browser says when frames arrive)
+        useVFC = typeof video.requestVideoFrameCallback === 'function';
+        FolioProcessor.usesWorker().then((ok) => { det.gap = ok ? 0 : 80; }).catch(() => {});
+        if (useVFC) vfc = video.requestVideoFrameCallback(onVideoFrame);
+        view.geo = null;
         loop();
       } catch (e) {
         showCameraError(e);
@@ -5751,6 +6488,8 @@ const Folio = {};
     }
     function stopStream() {
       cancelAnimationFrame(raf);
+      if (useVFC && vfc && video.cancelVideoFrameCallback) { try { video.cancelVideoFrameCallback(vfc); } catch (e) { /* ignore */ } }
+      vfc = 0;
       if (stream) stream.getTracks().forEach((t) => t.stop());
       stream = null; track = null; imageCapture = null; photoSettings = null;
       if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
@@ -5779,7 +6518,9 @@ const Folio = {};
     function setMode(m) {
       mode = m;
       for (const k in modeBtns) modeBtns[k].setAttribute('aria-pressed', String(k === m));
-      det.smooth = null; det.hist = []; auto.armed = true; auto.print = null;
+      det.smooth = null; det.hist = []; det.seen = 0; auto.armed = true; auto.print = null;
+      view.f = null; view.on = false; view.geo = null;
+      poly.classList.add('gone'); cornerDots.forEach((c) => c.classList.add('gone'));
       setHint(m === 'book' ? 'Fit both pages in the frame' : 'Point at a page');
       drawOverlay();
     }
@@ -5800,25 +6541,61 @@ const Folio = {};
     function setRing(p) { ring.style.strokeDashoffset = String(226 * (1 - F.clamp(p, 0, 1))); }
 
     /* ---------------- detection loop */
+    // Every display frame: draw the outline and run the auto-capture clock. Detection runs separately,
+    // on each new camera frame while the worker is free (every display frame where frame callbacks are
+    // missing), on a small copy of the frame.
     function loop() {
       raf = requestAnimationFrame(loop);
       const now = performance.now();
-      if (!video.videoWidth || det.busy || capturing || now - det.last < 90) { autoTick(now); return; }
-      det.last = now;
-      const vw = video.videoWidth, vh = video.videoHeight, k = 320 / Math.max(vw, vh);
-      const w = Math.round(vw * k), hh = Math.round(vh * k);
-      if (small.width !== w || small.height !== hh) { small.width = w; small.height = hh; }
-      sctx.drawImage(video, 0, 0, w, hh);
-      const id = sctx.getImageData(0, 0, w, hh);
-      det.busy = true;
-      const wantPrint = !auto.armed;
-      FolioProcessor.live(id.data.buffer, w, hh, det.smooth, wantPrint, mode === 'book').then((r) => {
-        det.busy = false;
-        if (alive) onDetect(r, performance.now());
-      }).catch(() => { det.busy = false; });
+      if (!useVFC) grab(now);
+      render(now);
       autoTick(now);
     }
-    function onDetect(r, now) {
+    function onVideoFrame() {
+      if (!alive || !stream) return;
+      det.frames++;
+      grab(performance.now());
+      vfc = video.requestVideoFrameCallback(onVideoFrame);
+    }
+    function grab(now) {
+      if (!video.videoWidth || det.busy || capturing || !alive) return;
+      if (now - det.last < det.gap) return; // detection on the main thread: leave time for drawing
+      if (useVFC) { if (det.grabbed === det.frames) return; det.grabbed = det.frames; }
+      else if (now - det.last < 28) return;
+      det.last = now;
+      const vw = video.videoWidth, vh = video.videoHeight, k = LIVE_PX / Math.max(vw, vh);
+      const w = Math.round(vw * k), hh = Math.round(vh * k);
+      det.busy = true;
+      const wantPrint = !auto.armed, book = mode === 'book', prev = det.smooth;
+      const tFrame = now;
+      const done = (r) => {
+        det.busy = false;
+        if (!alive) return;
+        onDetect(r, performance.now(), tFrame);
+        grab(performance.now()); // straight on with the next frame if one has arrived
+      };
+      const viaCanvas = () => {
+        if (small.width !== w || small.height !== hh) { small.width = w; small.height = hh; }
+        sctx.drawImage(video, 0, 0, w, hh);
+        const id = sctx.getImageData(0, 0, w, hh);
+        return FolioProcessor.live(id.data.buffer, w, hh, prev, wantPrint, book);
+      };
+      // a small bitmap of the frame made by the browser costs the main thread almost nothing; where
+      // that is not possible, a small canvas copy
+      if (det.bitmaps !== false && typeof createImageBitmap === 'function') {
+        createImageBitmap(video, { resizeWidth: w, resizeHeight: hh, resizeQuality: 'low' }).then((bmp) => {
+          if (bmp.width !== w || bmp.height !== hh) { if (bmp.close) bmp.close(); throw new Error('no resize'); }
+          det.bitmaps = true;
+          return FolioProcessor.liveBitmap(bmp, prev, wantPrint, book);
+        }).catch(() => {
+          det.bitmaps = false;
+          return viaCanvas();
+        }).then(done).catch(() => { det.busy = false; });
+      } else {
+        try { viaCanvas().then(done).catch(() => { det.busy = false; }); } catch (e) { det.busy = false; }
+      }
+    }
+    function onDetect(r, now, tFrame) {
       if (r.quad) {
         if (!det.smooth) det.smooth = r.quad.map((p) => p.slice());
         else for (let i = 0; i < 4; i++) {
@@ -5833,6 +6610,7 @@ const Folio = {};
           det.sharp.push({ t: now, v: r.sharp });
           while (det.sharp.length && now - det.sharp[0].t > 1600) det.sharp.shift();
         }
+        follow(r.quad, tFrame || now);
         if (!auto.armed) {
           // re-arm once the page has changed (turned) or moved away
           let moved = 0;
@@ -5846,6 +6624,49 @@ const Folio = {};
         if (now - det.lastSeen > 450) { det.smooth = null; det.seen = 0; det.hist = []; det.sharp = []; }
         if (!auto.armed && now - det.lastSeen > 700) rearm();
       }
+    }
+    // One-euro style filter per corner: little smoothing while a corner moves fast (no lag), a lot
+    // while it is still (no shimmer). Keeps the corner's speed for the prediction between detections.
+    function follow(quad, t) {
+      if (!view.f || t - view.t > 600) {
+        view.f = quad.map((p) => p.slice());
+        view.v = quad.map(() => [0, 0]);
+        if (!view.q || !view.on) view.q = quad.map((p) => p.slice());
+        view.t = t;
+        return;
+      }
+      const dt = Math.max(8, t - view.t) / 1000;
+      const alpha = (fc) => 1 / (1 + 1 / (2 * Math.PI * fc * dt));
+      const aD = alpha(4);
+      for (let i = 0; i < 4; i++) {
+        const vx = (quad[i][0] - view.f[i][0]) / dt, vy = (quad[i][1] - view.f[i][1]) / dt;
+        view.v[i][0] += aD * (vx - view.v[i][0]);
+        view.v[i][1] += aD * (vy - view.v[i][1]);
+        const speed = Math.hypot(view.v[i][0], view.v[i][1]); // frame widths per second
+        const a = alpha(1.2 + 36 * speed);
+        view.f[i][0] += a * (quad[i][0] - view.f[i][0]);
+        view.f[i][1] += a * (quad[i][1] - view.f[i][1]);
+      }
+      view.t = t;
+    }
+    function render(now) {
+      const dt = view.last ? Math.min(100, now - view.last) : 16;
+      view.last = now;
+      const found = !!view.f && det.seen >= 2 && now - det.lastSeen < 450;
+      if (!found) {
+        if (view.on) { view.on = false; poly.classList.add('gone'); cornerDots.forEach((c) => c.classList.add('gone')); }
+        if (view.f && now - det.lastSeen > 700) view.f = null;
+        return;
+      }
+      // where the corners are now: the last filtered position moved on by its speed for the time since
+      // that camera frame (a little less, so a stopping page does not overshoot)
+      const age = Math.min(0.12, (now - view.t) / 1000) * 0.85;
+      const k = view.on ? 1 - Math.exp(-dt / 40) : 1;
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 2; j++) {
+        const lead = Math.max(-0.04, Math.min(0.04, view.v[i][j] * age));
+        view.q[i][j] += (view.f[i][j] + lead - view.q[i][j]) * k;
+      }
+      if (!view.on) { view.on = true; poly.classList.remove('gone'); cornerDots.forEach((c) => c.classList.remove('gone')); }
       drawOverlay();
     }
     function rearm() { auto.armed = true; auto.print = null; auto.quadAtShot = null; auto.stableAt = 0; }
@@ -5890,27 +6711,32 @@ const Folio = {};
         setHint('Hold still');
       }
     }
-    function drawOverlay() {
+    function geometry() {
+      const vw = video.videoWidth || 4, vh = video.videoHeight || 3;
+      const g = view.geo;
+      if (g && g.vw === vw && g.vh === vh) return g;
       const rect = root.getBoundingClientRect();
       const W = rect.width, H = rect.height;
       overlay.setAttribute('viewBox', `0 0 ${W} ${H}`);
-      const vw = video.videoWidth || 4, vh = video.videoHeight || 3;
-      const s = Math.min(W / vw, H / vh), dw = vw * s, dh = vh * s, ox = (W - dw) / 2, oy = (H - dh) / 2;
-      const map = (p) => [ox + p[0] * dw, oy + p[1] * dh];
+      const sc = Math.min(W / vw, H / vh), dw = vw * sc, dh = vh * sc;
+      view.geo = { vw, vh, W, H, dw, dh, ox: (W - dw) / 2, oy: (H - dh) / 2 };
       if (mode === 'book') {
         guide.setAttribute('x1', W / 2); guide.setAttribute('x2', W / 2);
         guide.setAttribute('y1', H * 0.22); guide.setAttribute('y2', H * 0.78);
         guide.style.display = '';
       } else guide.style.display = 'none';
-      if (!det.smooth || det.seen < 2) {
-        poly.setAttribute('points', '');
-        cornerDots.forEach((c) => { c.setAttribute('cx', -50); c.setAttribute('cy', -50); });
-        return;
-      }
-      const pts = det.smooth.map(map);
-      poly.setAttribute('points', pts.map((p) => p.join(',')).join(' '));
-      poly.setAttribute('class', 'quad');
-      pts.forEach((p, i) => { cornerDots[i].setAttribute('cx', p[0]); cornerDots[i].setAttribute('cy', p[1]); });
+      view.pts = '';
+      return view.geo;
+    }
+    function drawOverlay() {
+      const g = geometry();
+      if (!view.q || !view.on) return;
+      const pts = view.q.map((p) => [g.ox + p[0] * g.dw, g.oy + p[1] * g.dh]);
+      const str = pts.map((p) => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+      if (str === view.pts) return;
+      view.pts = str;
+      poly.setAttribute('points', str);
+      pts.forEach((p, i) => { cornerDots[i].setAttribute('cx', p[0].toFixed(1)); cornerDots[i].setAttribute('cy', p[1].toFixed(1)); });
     }
 
     /* ---------------- capture */
@@ -8125,7 +8951,7 @@ const Folio = {};
         h('div', { class: 'group' }, h('span', { class: 'lbl' }, 'Scanning'),
           sw('autoCapture', 'Auto-capture', 'Snaps when the page is steady and in focus, again after you turn the page'),
           sw('fingers', 'Remove fingers and clean edges', 'Erases thumbs and desk showing at the edges of new scans'),
-          sw('flatten', 'Flatten curved pages', 'Straightens the curve of book pages and curled sheets'),
+          sw('flatten', 'Flatten curved pages', 'Straightens book pages and curled or folded sheets'),
           sw('snap', 'Straighten to paper sizes', 'Makes flat pages exactly A4 or Letter when they are close'),
           sw('maxQuality', 'Full-resolution photos', 'Takes each photo with the camera’s full resolution. Turn off only if capturing is slow.'),
           sw('sound', 'Shutter sound'),
