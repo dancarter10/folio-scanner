@@ -3894,12 +3894,24 @@ function FolioOutline(E) {
     };
     if (opts.debug) Object.assign(opts.debug, { p1, segs: ls.segs, w1, h1, M1 });
     let res = refineAcross(ctx, 'h', ls.segs, ls.lineH);
-    if (!res.outline && ls.lineH && opts.vertical !== false) {
-      const vs = edgeSegments(ls.inkAll, ls.ink, w1, h1, ls.lineH);
-      if (opts.debug) opts.debug.vsegs = vs;
-      const rv = refineAcross(ctx, 'v', vs, ls.lineH);
-      rv.info.h = res.info;
-      res = rv;
+    if (!res.outline && opts.vertical !== false) {
+      // print running down the page (photographed sideways): its lines are followed in the page turned
+      // a quarter, and bend the other way
+      const lsT = lineSegments(turnGrey(L, w1, h1), h1, w1);
+      const lenOf = (sg) => sg.reduce((a, q) => a + q.pts[q.pts.length - 1][0] - q.pts[0][0], 0);
+      if (lsT.lineH && lsT.segs.length >= 8 && lenOf(lsT.segs) * lsT.lineH > 2 * lenOf(ls.segs) * (ls.lineH || lsT.lineH)) {
+        const vt = lsT.segs.map((sg) => ({ pts: sg.pts.map(([x, y]) => [y, h1 - 1 - x]) }));
+        const rt = refineAcross(ctx, 'v', vt, lsT.lineH, true);
+        rt.info.h = res.info; rt.info.sideways = true;
+        res = rt;
+      }
+      if (!res.outline && ls.lineH && !res.info.sideways) {
+        const vs = edgeSegments(ls.inkAll, ls.ink, w1, h1, ls.lineH);
+        if (opts.debug) opts.debug.vsegs = vs;
+        const rv = refineAcross(ctx, 'v', vs, ls.lineH);
+        rv.info.h = res.info;
+        res = rv;
+      }
     }
     if (res.outline) {
       res.outline.paper = paperColour(p1, L);
@@ -4030,9 +4042,10 @@ function FolioOutline(E) {
   // v down; 'v': the same turned a quarter), features lie at  across = A(along) + pos * B(along).
   // 'h': features are lines of print, along = u (columns are the page's rulings), across = v.
   // 'v': features are margins and rules, along = v, across = u.
-  function refineAcross(ctx, dir, segs, lineH) {
+  function refineAcross(ctx, dir, segs, lineH, textLines) {
     const { M1, S, w1, h1, G, K, opts, onFrame } = ctx;
     const H = dir === 'h';
+    const T = H || !!textLines; // the features are lines of print (not margins and rules)
     const info = { dir, segs: segs.length, lineH };
     if (segs.length < 5) return { outline: null, info: Object.assign(info, { why: 'few lines' }) };
     // the outline's own sides, in the rectified square: across position as a function of along
@@ -4066,12 +4079,12 @@ function FolioOutline(E) {
     }
     let lo = 1, hi = 0;
     for (let i = 0; i < d.u.length; i++) if (d.seg[i] >= 2) { lo = Math.min(lo, d.u[i]); hi = Math.max(hi, d.u[i]); }
-    const minSegs = H ? 8 : 4, minPts = H ? 200 : 60;
+    const minSegs = T ? 8 : 4, minPts = T ? 200 : 60;
     if (segs.length < minSegs || npts < minPts || hi - lo < 0.5) return { outline: null, info: Object.assign(info, { why: 'little print', npts, span: +(hi - lo).toFixed(2) }) };
     const T0 = new Float64Array(K), H0 = new Float64Array(K);
     for (let j = 0; j < K; j++) { const t = j / (K - 1); T0[j] = sideA(t); H0[j] = sideB(t) - T0[j]; }
     const px = 1 / (H ? h1 : w1); // one pixel of the first flattening, in rectified units (roughly)
-    d.minScale = (H ? 0.25 : 0.4) * px;
+    d.minScale = (T ? 0.25 : 0.4) * px;
     const fixed = {};
     if (edgeFrac[0] > 0.15) fixed[0] = 0;
     if (edgeFrac[1] > 0.15) fixed[1] = 1;
@@ -4116,8 +4129,8 @@ function FolioOutline(E) {
     }
     const rms0 = Math.sqrt(e0 / Math.max(1, c0)) / px, rms1 = Math.sqrt(e1 / Math.max(1, c0)) / px;
     Object.assign(info, { npts, rms0: +rms0.toFixed(2), rms1: +rms1.toFixed(2), edges: edgeFrac.map((v) => +v.toFixed(2)), kept: c0 });
-    const minRms = opts.minRms || (H ? 0.6 : 1.0);
-    if (!(rms0 > minRms) || !(rms1 < (H ? 0.65 : 0.55) * rms0)) return { outline: null, info: Object.assign(info, { why: 'already straight' }) };
+    const minRms = opts.minRms || (T ? 0.6 : 1.0);
+    if (!(rms0 > minRms) || !(rms1 < (T ? 0.65 : 0.55) * rms0)) return { outline: null, info: Object.assign(info, { why: 'already straight' }) };
     if (c0 < 0.75 * npts) return { outline: null, info: Object.assign(info, { why: 'unsure' }) };
     const Tf = (t) => interpK(fit.T, t), Hf = (t) => interpK(fit.H, t);
     function interpK(A, t) { const p = clamp(t, 0, 1) * (K - 1), j = Math.min(K - 2, p | 0), f = p - j; return A[j] * (1 - f) + A[j + 1] * f; }
@@ -4178,6 +4191,166 @@ function FolioOutline(E) {
     info.ya = +ya.toFixed(3); info.yb = +yb.toFixed(3);
     out.refined = info;
     return { outline: out, info };
+  }
+
+  /* ------------------------------------------------------------------ which way up */
+  // Which way round is the writing on a finished page? Lines of print run across the page: they are
+  // followed in the page as it is and turned a quarter. Which way is up then comes from the letters
+  // themselves (in Latin script far more letters reach up above the line, b d f h k l t and capitals,
+  // than hang below it, g j p q y) and from the lines (they start together at the left margin and end
+  // ragged on the right). Returns the clockwise turn (0, 90, 180 or 270) that makes the writing run
+  // across the right way up, 0 when unsure. img: RGBA, any size.
+  function textOrientation(img, opts) {
+    opts = opts || {};
+    const small = E.scaleToLong(img, opts.long || 1000);
+    const w = small.width, h = small.height;
+    const L = E.luma(small);
+    const as = readLines(L, w, h);
+    const Lr = turnGrey(L, w, h); // the page turned a quarter clockwise (h wide, w tall)
+    const bs = readLines(Lr, h, w);
+    const r2 = (v) => (v == null ? null : +v.toFixed(2));
+    const info = { covH: +as.cov.toFixed(3), covV: +bs.cov.toFixed(3), upH: r2(as.up), upV: r2(bs.up), nH: as.n, nV: bs.n,
+      medH: r2(as.med), cueH: r2(as.lineCue), votH: r2(as.votes), medV: r2(bs.med), cueV: r2(bs.lineCue), votV: r2(bs.votes) };
+    let rot = 0, lines = null;
+    if (as.cov >= 0.06 && as.cov > 1.8 * bs.cov) {
+      lines = 'h';
+      // upside down: only when it is very clear (a page that is right is never turned over)
+      if (whichWay(as, true) < 0) rot = 180;
+    } else if (bs.cov >= 0.06 && bs.cov > 1.8 * as.cov) {
+      lines = 'v';
+      const w2 = whichWay(bs, false);
+      if (w2) rot = w2 > 0 ? 90 : 270;
+    }
+    return Object.assign(info, { rot, lines });
+  }
+  // Up (1), down (-1) or unsure (0) from the two cues: the letters (median over the lines of how much
+  // more ink stands above the body of the letters than hangs below it, and how many lines agree) and
+  // the lines (ragged ends against aligned starts). Either cue may decide when it is clear and the other
+  // does not contradict it. strict: for turning a page over, which needs more.
+  function whichWay(r, strict) {
+    if (r.n < (strict ? 12 : 8)) return 0;
+    const med = r.med || 0, cue = r.lineCue || 0, votes = r.votes;
+    const sg = (v) => (v > 0 ? 1 : v < 0 ? -1 : 0);
+    let byLetters = 0, byLines = 0;
+    const mMin = strict ? 0.3 : 0.2, vMax = strict ? 0.3 : 0.38;
+    if (Math.abs(med) >= mMin && (med > 0 ? votes >= 1 - vMax : votes <= vMax) && !(sg(cue) === -sg(med) && Math.abs(cue) >= 0.5)) byLetters = sg(med);
+    const cMin = strict ? 1.0 : 0.6;
+    if (Math.abs(cue) >= cMin && !(sg(med) === -sg(cue) && Math.abs(med) >= (strict ? 0.05 : 0.15))) byLines = sg(cue);
+    if (byLetters && byLines && byLetters !== byLines) return 0;
+    return byLetters || byLines;
+  }
+  function turnGrey(L, w, h) {
+    // a quarter turn clockwise: column x of the page becomes row x, read bottom to top
+    const out = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const row = y * w, nx = h - 1 - y;
+      for (let x = 0; x < w; x++) out[x * h + nx] = L[row + x];
+    }
+    return out;
+  }
+  // The lines of print in a grey page (as it is, lines across), how much of the page they cover, and
+  // which way up their letters stand (> 0: upright, < 0: upside down).
+  function readLines(L, w, h) {
+    const ls = lineSegments(L, w, h);
+    const res = { cov: 0, up: 0, n: 0, votes: 0.5 };
+    const Ls = ls.lineH;
+    if (!Ls || ls.segs.length < 3) return res;
+    let len = 0;
+    for (const sg of ls.segs) len += sg.pts[sg.pts.length - 1][0] - sg.pts[0][0];
+    res.cov = (len * Ls) / (w * h);
+    // Letters: each blob of ink (a letter, or a few joined) belongs to the line it sits in. Their bottoms
+    // line up on the baseline (only g j p q y hang below), their tops do not (b d f h k l t, capitals and
+    // figures stand above the small letters): the edge where the blobs line up is the bottom. Lines of
+    // capitals or figures alone line up both ways and say nothing.
+    const N = w * h, ink = ls.inkAll.slice();
+    // ruled lines, underlines, margin lines and table rules out first: letters touching them would join
+    // them into one long blob
+    const run = Math.max(6, Math.round(1.5 * Ls));
+    const cut = (len, at) => {
+      for (let o = 0; o < len.outer; o++) {
+        let i = 0;
+        while (i < len.inner) {
+          if (!ink[at(o, i)]) { i++; continue; }
+          let e = i;
+          while (e < len.inner && ink[at(o, e)]) e++;
+          if (e - i > run) for (let q = i; q < e; q++) ink[at(o, q)] = 0;
+          i = e;
+        }
+      }
+    };
+    cut({ outer: h, inner: w }, (y, x) => y * w + x);
+    cut({ outer: w, inner: h }, (x, y) => y * w + x);
+    const lab = new Int32Array(N), stack = new Int32Array(N);
+    const blobs = [];
+    let nl = 0;
+    for (let i = 0; i < N; i++) {
+      if (!ink[i] || lab[i]) continue;
+      nl++;
+      let sp = 0, x0 = w, y0 = h, x1 = -1, y1 = -1, cnt = 0;
+      stack[sp++] = i; lab[i] = nl;
+      while (sp) {
+        const j = stack[--sp], x = j % w, y = (j / w) | 0;
+        cnt++;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (x > 0 && ink[j - 1] && !lab[j - 1]) { lab[j - 1] = nl; stack[sp++] = j - 1; }
+        if (x < w - 1 && ink[j + 1] && !lab[j + 1]) { lab[j + 1] = nl; stack[sp++] = j + 1; }
+        if (y > 0 && ink[j - w] && !lab[j - w]) { lab[j - w] = nl; stack[sp++] = j - w; }
+        if (y < h - 1 && ink[j + w] && !lab[j + w]) { lab[j + w] = nl; stack[sp++] = j + w; }
+      }
+      const bh = y1 - y0 + 1, bw = x1 - x0 + 1;
+      if (cnt < 4 || bh < 3 || bh > 1.1 * Ls || bw > 2.5 * Ls) continue; // specks, rules, pictures
+      blobs.push({ xc: (x0 + x1) / 2, y0, y1: y1 + 1 });
+    }
+    blobs.sort((p, q) => p.xc - q.xc);
+    const logs = [];
+    for (const sg of ls.segs) {
+      if (sg.pts.length < 5) continue;
+      const pts = sg.pts, xa = pts[0][0], xb = pts[pts.length - 1][0];
+      const yAt = (x) => {
+        let k = 1;
+        while (k < pts.length - 1 && pts[k][0] < x) k++;
+        const p0 = pts[k - 1], p1 = pts[k], f = clamp((x - p0[0]) / Math.max(1e-6, p1[0] - p0[0]), 0, 1);
+        return p0[1] + (p1[1] - p0[1]) * f;
+      };
+      const tops = [], bots = [];
+      // blobs within the line's stretch whose middle is near the line's centre
+      let lo = 0, hi = blobs.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (blobs[m].xc < xa) lo = m + 1; else hi = m; }
+      for (let k = lo; k < blobs.length && blobs[k].xc <= xb; k++) {
+        const bl = blobs[k], yc = yAt(bl.xc);
+        if (Math.abs((bl.y0 + bl.y1) / 2 - yc) > 0.42 * Ls) continue;
+        tops.push(bl.y0 - yc); bots.push(bl.y1 - yc);
+      }
+      if (tops.length < 8) continue;
+      const spread = (v) => { v.sort((p, q) => p - q); const q1 = v[Math.floor(v.length * 0.2)], q3 = v[Math.floor(v.length * 0.8)]; return q3 - q1; };
+      const sT = spread(tops), sB = spread(bots);
+      logs.push(Math.log((sT + 0.08 * Ls) / (sB + 0.08 * Ls)));
+    }
+    res.n = logs.length;
+    if (!logs.length) return res;
+    logs.sort((p, q) => p - q);
+    const med = logs[logs.length >> 1];
+    res.votes = logs.filter((v) => v > 0).length / logs.length;
+    // lines: starts together on the left, ends ragged on the right (or, upside down, the other way)
+    const segs = ls.segs.filter((sg) => sg.pts.length >= 4).map((sg) => ({ x0: sg.pts[0][0], x1: sg.pts[sg.pts.length - 1][0], y: sg.pts[sg.pts.length >> 1][1] }));
+    let shortEnd = 0, lateStart = 0;
+    for (const s0 of segs) {
+      let lo = Infinity, hi = -Infinity, k = 0;
+      for (const s1 of segs) {
+        if (Math.abs(s1.y - s0.y) > 4 * Ls) continue;
+        const ov = Math.min(s0.x1, s1.x1) - Math.max(s0.x0, s1.x0);
+        if (ov < 0.5 * Math.min(s0.x1 - s0.x0, s1.x1 - s1.x0)) continue;
+        lo = Math.min(lo, s1.x0); hi = Math.max(hi, s1.x1); k++;
+      }
+      if (k < 3) continue;
+      const bw = hi - lo;
+      if (s0.x1 < hi - 0.15 * bw) shortEnd++;
+      if (s0.x0 > lo + 0.15 * bw) lateStart++;
+    }
+    const lineCue = Math.log((shortEnd + 1) / (lateStart + 1));
+    res.up = med + 0.25 * clamp(lineCue, -2, 2);
+    res.med = med; res.lineCue = lineCue;
+    return res;
   }
 
   /* ------------------------------------------------------------------ output size */
@@ -4323,7 +4496,7 @@ function FolioOutline(E) {
   // a plain quad as an outline
   const fromQuad = (q, kind) => ({ corners: q.map((p) => p.slice()), sides: [null, null, null, null], kind: kind || 'sheet' });
 
-  return { analyze, analyzeSheet, analyzeBook, traceSide, makeGuide, mapper, outlineSize, warpOutline, refineOutline, normalise, denormalise, fromQuad, insetOutline, sampleOutside, _paperRegion: paperRegion, _lineSegments: lineSegments };
+  return { analyze, analyzeSheet, analyzeBook, traceSide, makeGuide, mapper, outlineSize, warpOutline, refineOutline, textOrientation, normalise, denormalise, fromQuad, insetOutline, sampleOutside, _paperRegion: paperRegion, _lineSegments: lineSegments };
 }
 if (typeof module !== 'undefined') module.exports = FolioOutline;
 
@@ -4558,16 +4731,22 @@ function FolioPipeline(E, O) {
     const res = E.applyFilter(page, bg, { filter: p.filter || 'auto', darken: !!p.darken, mask: fm, inPlace: true });
     if (p.fingers !== false) E.cleanBorder(res.image, {});
     const pw = page.width, ph = page.height;
-    const c = toCanvas(res.image, p.rotation || 0);
+    // a new page: turned so its writing reads across, the right way up (a sideways or upside-down photo)
+    let rot = (((p.rotation || 0) % 360) + 360) % 360, turned = 0;
+    if (p.autoTurn && O.textOrientation) {
+      try { turned = O.textOrientation(res.image).rot || 0; } catch (e) { turned = 0; }
+      rot = (rot + turned) % 360;
+    }
+    const c = toCanvas(res.image, rot);
     page = null;
     const out = await toBlob(c, 'image/jpeg', p.quality || 0.92);
     const view = Math.max(c.width, c.height) > 2200 ? await encodeFrom(c, 0.86, 2000) : null;
     const thumb = await encodeFrom(c, 0.8, 440);
     const w = c.width, h = c.height;
     freeCanvas(c);
-    const mask = fm && fm.any ? rotateMask({ w: fm.w, h: fm.h, mask: fm.mask }, p.rotation || 0) : null;
+    const mask = fm && fm.any ? rotateMask({ w: fm.w, h: fm.h, mask: fm.mask }, rot) : null;
     return {
-      out, view, thumb, w, h, srcW: pw, srcH: ph,
+      out, view, thumb, w, h, srcW: pw, srcH: ph, rotation: rot, turned,
       fingers: fm ? fm.count : 0, edgeCleaned: fm ? fm.edgeCleaned : false, mask,
       blur: { width: blur.width, blurry: blur.blurry && blur.text },
       paper: res.paper.map((v) => Math.round(v)),
@@ -5252,8 +5431,8 @@ const Folio = {};
   /* ---------------------------------------------------------------- settings */
   F.DEFAULTS = {
     autoCapture: true, filter: 'auto', darken: false, fingers: true, snap: true, haptics: true, sound: true,
-    maxQuality: true, scanQuality: 'hd', flatten: true, pageSize: 'a4', quality: 'hd', searchable: false, theme: 'system', dateInName: true,
-    v: 5,
+    maxQuality: true, scanQuality: 'hd', flatten: true, upright: true, pageSize: 'a4', quality: 'hd', searchable: false, theme: 'system', dateInName: true,
+    v: 6,
     classes: [], subjects: ['Maths', 'English', 'Global Perspectives'],
     kinds: ['Worksheet', 'Test', 'Homework', 'Notes', 'Past paper', 'Mark scheme', 'Admin'],
     folders: {}, // remembered cloud folders: { 'gdrive:Maths': {...}, 'onedrive:*': {...} }
@@ -5266,11 +5445,13 @@ const Folio = {};
     if (!(s.v >= 2)) {
       // someone who used the first version: tell them once what changed
       if (Object.keys(s).length) F.whatsNew = 'Folio now scans in HD, with exact edge-to-edge cropping';
-      Object.assign(F.settings, { v: 5, scanQuality: 'hd', quality: 'hd', maxQuality: true });
+      Object.assign(F.settings, { v: 6, scanQuality: 'hd', quality: 'hd', maxQuality: true });
       F.saveSettings();
-    } else if (s.v < 5) {
-      F.whatsNew = 'New: curved and folded pages come out flat, and the camera outline moves smoothly';
-      F.settings.v = 5;
+    } else if (s.v < 6) {
+      F.whatsNew = s.v < 5
+        ? 'New: pages come out flat, straight and the right way up, and the camera outline moves smoothly'
+        : 'New: sideways and upside-down pages now come out the right way up';
+      F.settings.v = 6;
       F.saveSettings();
     }
     F.applyTheme();
@@ -5569,7 +5750,9 @@ const Folio = {};
         const srcId = S.uid();
         await S.put('sources', { id: srcId, blob: ing.src, w: ing.w, h: ing.h, createdAt: Date.now() });
         // find the page(s) and make them in one go (the photo is decoded once)
-        const cap = await FolioProcessor.capture(ing.src, { book, hint: opts.hint, pages: pages.map((p) => F.pageParams(p)) });
+        // pages from a new photo are turned the right way up (not book spreads: their halves follow the spine)
+        const autoTurn = !book && F.settings.upright !== false;
+        const cap = await FolioProcessor.capture(ing.src, { book, hint: opts.hint, pages: pages.map((p) => Object.assign(F.pageParams(p), { autoTurn })) });
         // deleted while it was being made: keep nothing
         if (pages.every((p) => F.db.isGone(p.id))) { await S.del('sources', srcId); return pages; }
         for (let i = 0; i < pages.length; i++) {
@@ -5579,6 +5762,8 @@ const Folio = {};
           p.outline = cap.outlines[i] || cap.outlines[0];
           p.quad = p.outline.corners;
           applyResult(p, cap.results[i]);
+          if (typeof cap.results[i].rotation === 'number') p.rotation = cap.results[i].rotation;
+          if (cap.results[i].turned) p.turned = cap.results[i].turned;
           await F.db.savePage(p);
         }
         F.emit('captured', { doc, pages });
@@ -8952,6 +9137,7 @@ const Folio = {};
           sw('autoCapture', 'Auto-capture', 'Snaps when the page is steady and in focus, again after you turn the page'),
           sw('fingers', 'Remove fingers and clean edges', 'Erases thumbs and desk showing at the edges of new scans'),
           sw('flatten', 'Flatten curved pages', 'Straightens book pages and curled or folded sheets'),
+          sw('upright', 'Turn pages the right way up', 'Sideways or upside-down pages are turned so the writing reads normally'),
           sw('snap', 'Straighten to paper sizes', 'Makes flat pages exactly A4 or Letter when they are close'),
           sw('maxQuality', 'Full-resolution photos', 'Takes each photo with the camera’s full resolution. Turn off only if capturing is slow.'),
           sw('sound', 'Shutter sound'),

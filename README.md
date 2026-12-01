@@ -8,6 +8,7 @@ A phone scanner that runs in the browser and installs like an app. It turns phot
 - Live camera with a page outline that follows the page smoothly, and auto-capture (it snaps again after you turn the page)
 - Edge-to-edge cropping: finds each page's exact edges, including curved and bowed pages, and flattens them
 - Flat, straight pages: uses the page edges and the lines of print to take the curve out of book pages and curled or folded sheets, even when an edge is outside the photo, and evens out the squashed bands where a page bends away from the camera
+- Pages come out the right way up: a page photographed sideways or upside down is turned so the writing reads normally (sheets printed landscape stay landscape)
 - Book mode splits a two-page spread at the spine and flattens the curve of each page
 - Lifts shadows, removes fingers at the page edges and cleans away bits of desk at folded or curled corners
 - Looks: Auto, Grey, Black & white, Photo
